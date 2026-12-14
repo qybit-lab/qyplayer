@@ -74,10 +74,20 @@ test('new track, format and natural boundaries arrive without a tick interval or
 
 test('LRC offset, centiseconds, bilingual lines and backwards seeks', () => {
   const { parseLrc, currentLine } = load('Lyrics', {}, '{parseLrc, currentLine}');
+  // A negative offset makes the lyrics appear later.
   const lines = parseLrc('[offset:-30]\n[00:03.04][00:01.20]hello\n[00:01.20]你好');
-  assert.deepEqual(lines.map(l => l.time), [1170,3010]);
+  assert.deepEqual(lines.map(l => l.time), [1230,3070]);
   assert.equal(lines[0].text, 'hello\n你好');
-  assert.deepEqual([1169,1170,3010,2020].map(t => currentLine(lines, t)), [-1,0,1,0]);
+  assert.deepEqual([1229,1230,3070,2020].map(t => currentLine(lines, t)), [-1,0,1,0]);
+  assert.deepEqual(parseLrc('[offset:+500]\n[00:02.00]x').map(l => l.time), [1500]);
+});
+
+test('LRC timestamps without text end the previous line', () => {
+  const { parseLrc, currentLine } = load('Lyrics', {}, '{parseLrc, currentLine}');
+  const lines = parseLrc('[ar:someone]\n[00:01.00]verse\n[00:04.00]\n[00:09.00]chorus\n[00:09.00]\n[00:12.00][00:12.00]');
+  assert.deepEqual(lines.map(l => [l.time, l.text]), [[1000,'verse'],[4000,''],[9000,'chorus'],[12000,'']]);
+  assert.equal(currentLine(lines, 5000), 1);
+  assert.equal(lines[currentLine(lines, 5000)].text, '');
 });
 
 test('one-tap lyric alignment uses live track time and preserves the original LRC', () => {
@@ -89,16 +99,16 @@ test('one-tap lyric alignment uses live track time and preserves the original LR
   const lines = parseLrc('[offset:50]\n[00:01.00]first\n[00:03.00]second');
   const displayed = { ...state, positionMs: 2210 };
   const shift = playback.lyricOffsetForTap(displayed, lines[1].time);
-  assert.equal(shift, -700);
+  assert.equal(shift, -600);
   assert.equal(currentLine(lines, 2349, shift), 0);
   assert.equal(currentLine(lines, 2350, shift), 1);
   assert.equal(linePosition(lines[0], shift, 5000), 350);
   assert.equal(linePosition(lines[0], -3000, 5000), 0);
   assert.equal(linePosition(lines[1], 500, 3200), 3200);
   assert.equal(currentLine(lines, 2350, 0), 0);
-  assert.deepEqual(lines.map(l => l.time), [1050,3050]);
+  assert.deepEqual(lines.map(l => l.time), [950,2950]);
   state.positionMs = 3850;
-  assert.equal(playback.lyricOffsetForTap(displayed, lines[1].time), 800);
+  assert.equal(playback.lyricOffsetForTap(displayed, lines[1].time), 900);
   state.track++;
   assert.equal(playback.lyricOffsetForTap(displayed, lines[1].time), undefined);
   state.track--;
