@@ -355,3 +355,151 @@ fn mp3_undecodable_frame_is_dropped_and_counted() {
     assert_eq!(decoder.mp3.skipped_bytes(), 0);
     assert!(pcm.len() < reference.len());
 }
+
+/// Decode until the first PCM (when the core may seek), seek to `target`, and
+/// collect everything from there on.
+fn decode_from(decoder: &mut FormatsDecoder, input: &[u8], target: u64, step: usize) -> Vec<i32> {
+    decoder.reset();
+    let (mut read, mut start) = (0, 0);
+    let mut seeked = false;
+    let mut pcm = Vec::new();
+    loop {
+        let progress = decoder
+            .decode(&input[start..read], read == input.len())
+            .unwrap();
+        start += progress.consumed;
+        if let Some(jump) = decoder.take_jump() {
+            start = jump as usize;
+            read = start;
+        }
+        match progress.status {
+            Status::NeedInput => read = (read + step).min(input.len()),
+            Status::Frames(frames) if !seeked => {
+                seeked = true;
+                let offset = decoder.seek(target).unwrap() as usize;
+                assert!(offset < input.len());
+                start = offset;
+                read = offset;
+                let _ = frames;
+            }
+            Status::Frames(frames) => {
+                pcm.extend_from_slice(decoder.pcm());
+                decoder.release(frames);
+            }
+            Status::End => return pcm,
+            Status::NeedOutput => panic!("test always releases all output"),
+        }
+    }
+}
+
+#[test]
+fn mp3_seek_matches_a_decode_from_the_start_sample_for_sample() {
+    let (mut decoder, _) = FormatsDecoder::new().unwrap();
+    // Low bitrate VBR stresses the bit reservoir; also 48 kHz and MPEG-2.
+    for (rate, extra) in [
+        (44_100, vec!["-q:a", "9"]),
+        (48_000, vec![]),
+        (22_050, vec!["-b:a", "32k"]),
+    ] {
+        let frames = rate as usize * 3;
+        let source: Vec<i32> = (0..frames)
+            .flat_map(|i| {
+                let t = i as f64 / f64::from(rate);
+                let s = ((t * 440.0 * std::f64::consts::TAU).sin() * (t * 3.0).cos() * 1e9) as i32;
+                [s, (s as f64 * 0.7) as i32]
+            })
+            .collect();
+        let path = fixture_path("mp3");
+        let mut ffmpeg = Command::new("ffmpeg");
+        ffmpeg
+            .args([
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "s32le",
+                "-ar",
+            ])
+            .arg(rate.to_string())
+            .args(["-ac", "2", "-i", "pipe:0", "-c:a", "libmp3lame"])
+            .args(&extra)
+            .arg(&path)
+            .stdin(Stdio::piped());
+        let mut child = ffmpeg.spawn().unwrap();
+        let mut pipe = child.stdin.take().unwrap();
+        for sample in &source {
+            pipe.write_all(&sample.to_le_bytes()).unwrap();
+        }
+        drop(pipe);
+        assert!(child.wait().unwrap().success());
+        let file = fs::read(&path).unwrap();
+        fs::remove_file(path).unwrap();
+
+        let (_, full) = decode(&mut decoder, &file, file.len());
+        assert_eq!(full.len(), frames * 2);
+        let total = frames as u64;
+        for target in [
+            0,
+            1,
+            575,
+            576,
+            1151,
+            1152,
+            1153,
+            20_000,
+            total / 2 + 7,
+            total - 1,
+        ] {
+            for step in [97, 8192] {
+                let tail = decode_from(&mut decoder, &file, target, step);
+                assert!(
+                    tail == full[target as usize * 2..],
+                    "{rate} Hz, seek to {target}, step {step}"
+                );
+                assert_eq!(
+                    (decoder.mp3.skipped_bytes(), decoder.mp3.bad_frames()),
+                    (0, 0)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn one_decoder_plays_mp3s_with_different_rates_and_channels_in_turn() {
+    let (mut decoder, _) = FormatsDecoder::new().unwrap();
+    let stereo_44 = sine_mp3(10_000);
+    let stereo_48 = encode(&[0; 2 * 9_600], 48_000, 32, "libmp3lame", "mp3");
+    let path = fixture_path("mp3");
+    assert!(
+        Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=f=440:d=0.5"
+            ])
+            .args(["-ac", "1", "-c:a", "libmp3lame"])
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mono_44 = fs::read(&path).unwrap();
+    fs::remove_file(path).unwrap();
+    for (file, rate, channels, frames) in [
+        (&stereo_44, 44_100, 2, 10_000),
+        (&stereo_48, 48_000, 2, 9_600),
+        (&mono_44, 44_100, 1, 22_050),
+        (&stereo_44, 44_100, 2, 10_000),
+    ] {
+        let (format, pcm) = decode(&mut decoder, file, 4096);
+        assert_eq!((format.sample_rate(), format.channels()), (rate, channels));
+        assert_eq!(pcm.len(), frames * usize::from(channels));
+        assert_eq!(decoder.mp3.bad_frames(), 0);
+    }
+}

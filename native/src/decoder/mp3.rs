@@ -1,7 +1,7 @@
 //! Push adapter for the pure Rust MPEG Layer III decoder. The qybit core
 //! handles seeking by decoding from the start, preserving the bit reservoir.
 use qy_core::{
-    ChannelLayout, DecodeError, Decoder, Progress, SampleEncoding, SourceFormat, Status,
+    ChannelLayout, DecodeError, Decoder, Progress, SampleEncoding, SeekError, SourceFormat, Status,
 };
 use symphonia_bundle_mp3::MpaDecoder;
 use symphonia_core::audio::{AudioBufferRef, Signal};
@@ -98,6 +98,12 @@ impl Header {
     }
 }
 
+// Frames decoded and discarded before a seek target. The bit reservoir reaches
+// back at most 511 bytes (MPEG-1) and the filter bank and overlap-add carry one
+// granule of state, so this covers even the smallest frames with a margin; the
+// output after the preroll equals a decode from the start (tested).
+const SEEK_PREROLL_FRAMES: u64 = 16;
+
 // Non-audio bytes tolerated before the first frame, e.g. padding after an
 // ID3v2 tag whose declared size is too small. Beyond this the file is not MP3.
 const START_SEARCH: u64 = 64 * 1024;
@@ -123,16 +129,28 @@ pub(super) struct Mp3 {
     pending_junk: u64,
     skipped_bytes: u64,
     bad_frames: u32,
+    /// Bytes consumed since reset, relative to the start of this stream.
+    position: u64,
+    /// Byte position of the first audio frame (after any Xing/Info frame).
+    audio_start: u64,
+    /// After a seek: frames before this source frame are only parsed, not
+    /// decoded; frames before `discard_to` are decoded but not output.
+    scan_to: u64,
+    discard_to: u64,
+    /// Repairs are counted once: not again when a seek re-reads earlier frames.
+    counted_to: u64,
+}
+
+fn new_decoder() -> Result<MpaDecoder, String> {
+    let mut params = CodecParameters::new();
+    params.for_codec(CODEC_TYPE_MP3);
+    MpaDecoder::try_new(&params, &DecoderOptions::default()).map_err(|e| e.to_string())
 }
 
 impl Mp3 {
     pub fn new() -> Result<Self, String> {
-        let mut params = CodecParameters::new();
-        params.for_codec(CODEC_TYPE_MP3);
-        let decoder =
-            MpaDecoder::try_new(&params, &DecoderOptions::default()).map_err(|e| e.to_string())?;
         Ok(Self {
-            decoder,
+            decoder: new_decoder()?,
             format: None,
             source_frames: 0,
             trim_start: 0,
@@ -143,6 +161,11 @@ impl Mp3 {
             pending_junk: 0,
             skipped_bytes: 0,
             bad_frames: 0,
+            position: 0,
+            audio_start: 0,
+            scan_to: 0,
+            discard_to: 0,
+            counted_to: 0,
         })
     }
 
@@ -219,7 +242,14 @@ impl Mp3 {
 
 impl Decoder for Mp3 {
     fn reset(&mut self) {
-        self.decoder.reset();
+        // MpaDecoder::reset keeps the sample rate and channel count of the
+        // previous track and then rejects every frame of a track that differs.
+        // A new track gets a new decoder (on the decoder thread, not in the
+        // audio callback).
+        match new_decoder() {
+            Ok(decoder) => self.decoder = decoder,
+            Err(_) => self.decoder.reset(),
+        }
         self.format = None;
         self.source_frames = 0;
         self.trim_start = 0;
@@ -229,6 +259,11 @@ impl Decoder for Mp3 {
         self.pending_junk = 0;
         self.skipped_bytes = 0;
         self.bad_frames = 0;
+        self.position = 0;
+        self.audio_start = 0;
+        self.scan_to = 0;
+        self.discard_to = 0;
+        self.counted_to = 0;
     }
 
     fn format(&self) -> Option<SourceFormat> {
@@ -246,6 +281,38 @@ impl Decoder for Mp3 {
     }
 
     fn decode(&mut self, input: &[u8], eof: bool) -> Result<Progress, DecodeError> {
+        let progress = self.decode_frames(input, eof)?;
+        self.position += progress.consumed as u64;
+        Ok(progress)
+    }
+
+    /// Exact seek: return to the first audio frame, parse headers only up to
+    /// a few frames before the target, decode those to rebuild the decoder
+    /// state, and output from the target frame on.
+    fn seek(&mut self, frame: u64) -> Result<u64, SeekError> {
+        let Some(format) = self.format else {
+            return Err(SeekError::Unsupported);
+        };
+        let per_frame = if format.sample_rate() >= 32_000 {
+            1152
+        } else {
+            576
+        };
+        let target = self.trim_start.saturating_add(frame);
+        self.decoder.reset();
+        self.source_frames = 0;
+        self.begin = 0;
+        self.end = 0;
+        self.pending_junk = 0;
+        self.position = self.audio_start;
+        self.discard_to = target;
+        self.scan_to = (target / per_frame).saturating_sub(SEEK_PREROLL_FRAMES) * per_frame;
+        Ok(self.audio_start)
+    }
+}
+
+impl Mp3 {
+    fn decode_frames(&mut self, input: &[u8], eof: bool) -> Result<Progress, DecodeError> {
         let mut consumed = 0;
         if self.begin < self.end {
             return Ok(Progress {
@@ -326,7 +393,11 @@ impl Decoder for Mp3 {
                     status: Status::NeedInput,
                 });
             };
-            self.skipped_bytes += std::mem::take(&mut self.pending_junk);
+            let junk = std::mem::take(&mut self.pending_junk);
+            if self.source_frames >= self.counted_to {
+                self.skipped_bytes += junk;
+                self.counted_to = self.source_frames;
+            }
             let layout =
                 ChannelLayout::default_for(header.channels).ok_or(DecodeError::Unsupported)?;
             let format = SourceFormat::float(header.rate, layout, SampleEncoding::Float32)
@@ -334,10 +405,20 @@ impl Decoder for Mp3 {
                 .lossy();
             let first = self.format.is_none();
             self.format = Some(format);
-            if first && let Some((start, end)) = header.gapless(data) {
-                self.trim_start = start;
-                self.trim_end_frame = end;
+            if first {
+                self.audio_start = self.position + consumed as u64;
+                if let Some((start, end)) = header.gapless(data) {
+                    self.trim_start = start;
+                    self.trim_end_frame = end;
+                    consumed += header.bytes;
+                    self.audio_start += header.bytes as u64;
+                    continue;
+                }
+            }
+            if self.source_frames + header.frames <= self.scan_to {
+                // Seeking: far before the target, only follow the headers.
                 consumed += header.bytes;
+                self.source_frames += header.frames;
                 continue;
             }
 
@@ -348,8 +429,11 @@ impl Decoder for Mp3 {
                 Err(_) => {
                     // Typically the first frames after a resync, whose bit
                     // reservoir lies in the lost data. Drop the frame but keep
-                    // the timeline used for the gapless trim.
-                    self.bad_frames += 1;
+                    // the timeline used for the gapless trim. Seek preroll
+                    // frames may lack their reservoir by design.
+                    if self.source_frames >= self.discard_to.max(self.counted_to) {
+                        self.bad_frames += 1;
+                    }
                     self.source_frames += header.frames;
                     continue;
                 }
@@ -360,6 +444,7 @@ impl Decoder for Mp3 {
             let channels = usize::from(header.channels);
             let start = self
                 .trim_start
+                .max(self.discard_to)
                 .saturating_sub(self.source_frames)
                 .min(audio.frames() as u64) as usize;
             let end = self
