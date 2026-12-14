@@ -119,6 +119,8 @@ class Playback {
   /** What happened to the system media session, for the diagnostics export. */
   private sessionLog: string = '';
   private sessionErrors: number = 0;
+  private cardCalls: number = 0;
+  private lastCard: string = '';
 
   /** Idempotent: a card button can start the app in the background before its window. */
   init(context: common.UIAbilityContext): void {
@@ -322,6 +324,8 @@ class Playback {
 
   /** A home screen card button. Before anything was played, resume the last queue. */
   async fromCard(method: string): Promise<void> {
+    this.cardCalls++;
+    this.lastCard = method;
     if (native.snapshot().running === 0) {
       await this.restoreLast();
     }
@@ -604,7 +608,7 @@ class Playback {
       '播放设备类型 ' + (AppStorage.get<string>('qyRoute') || '未报告'),
       '最终硬件参数 未确认',
       '封面律动 ' + (AppStorage.get<string>('qyPulseReport') || '尚未采集'),
-      '桌面卡片 ' + widget.report(),
+      '桌面卡片 ' + widget.report() + ' · 按钮收到 ' + this.cardCalls + (this.lastCard ? '（最近 ' + this.lastCard + '）' : ''),
       await this.sessionReport(),
       '队列帧数 ' + state.queued + ' · 本次播放最低余量 ' + (state.queueLowMs >= 0 ? state.queueLowMs + ' ms' : '未测得'),
       '软件欠载 ' + state.underruns + ' · 系统音频服务欠载 ' + state.systemUnderruns,
@@ -654,6 +658,9 @@ class Playback {
     this.detailRevision++;
     this.details = undefined;
     this.queues.clear();
+    // The process can outlive this ability (a card button starts a new one):
+    // the next start must restore the queue again, not reuse this result.
+    this.restored = undefined;
   }
 }
 

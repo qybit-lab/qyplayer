@@ -509,3 +509,34 @@ test('the card gets the sung line, and a destroyed window saves the place and st
   assert.equal(saved.at(-1).positionMs, 1200);
   assert.equal(calls.at(-1), Command.Stop);
 });
+
+test('after the ability is destroyed, a card button restores the queue again', async () => {
+  let state = { generation: 0, track: 0, running: 0, playIntent: 0, positionMs: 0, sourceRate: 0, mode: 0 };
+  const restores = [];
+  const native = {
+    setResolver() {}, clearResolver() {}, snapshot: () => ({ ...state }),
+    restore: (generation, count, track) => { restores.push(track); state = { ...state, generation, running: 1 }; },
+    command: kind => { if (kind === 6) { state.running = 0; state.playIntent = 0; } if (kind === 1) { state.playIntent = 1; } }
+  };
+  const tracks = [{ title: 'A', uri: 'a' }];
+  const { playback } = load('Playback', {
+    currentLine: lyricsModule.currentLine,
+    store: { init() {}, savePlace() {}, restoreLibrary: async () => ({ library: { tracks }, usable: true }),
+      loadPlace: async () => ({ uri: 'a', positionMs: 0, rate: 0, mode: 0 }) },
+    SavedPlace: class {}, widget: { init() {}, show() {} },
+    Route: class { start() {} update() {} stop() {} }, native,
+    TrackDetails: class { constructor(t) { this.title = t.title; this.lyrics = []; } },
+    setInterval: () => -1, clearInterval: () => {}, readDetails: () => new Promise(() => {}),
+    hilog: { warn() {}, error() {} }, avSession: { createAVSession: async () => { throw new Error('none'); } },
+    wantAgent: { OperationType: {}, WantAgentFlags: {}, getWantAgent: async () => ({}) },
+    backgroundTaskManager: { BackgroundMode: {}, startBackgroundRunning: async () => {}, stopBackgroundRunning: async () => {} }
+  }, '{playback}');
+  playback.init({ filesDir: '/d' });
+  await playback.fromCard('toggle');
+  playback.destroy();
+  assert.equal(state.running, 0);
+  playback.init({ filesDir: '/d' });
+  await playback.fromCard('toggle');
+  assert.deepEqual(restores, [0, 0]);
+  assert.equal(state.playIntent, 1);
+});

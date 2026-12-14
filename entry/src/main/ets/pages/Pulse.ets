@@ -8,8 +8,6 @@ export struct Pulse {
   @Prop @Watch('sync') playing: boolean;
   @Prop @Watch('reset') identity: string;
   @Prop @Watch('draw') tint: string;
-  /** A second colour from the cover, for the particles' colour range. */
-  @Prop ambient: string = '#27262C';
   /** 'line' (default) or 'particles'. Both are driven by the same band levels. */
   @Prop @Watch('reset') look: string = 'line';
   /** Particles per second for the low, mid and high band emitters. */
@@ -220,12 +218,12 @@ export struct Pulse {
     if (this.look === 'particles') {
       Particle({ particles: [
         {
-          // Low band: large, slow, cover colours.
+          // Low band: large, slow, 霁青.
           emitter: {
             particle: { type: ParticleType.POINT, config: { radius: 3.2 }, count: 160, lifetime: 2200, lifetimeRange: 500 },
             emitRate: 0, shape: ParticleEmitterShape.RECTANGLE
           },
-          color: { range: [this.tint, this.ambient] },
+          color: { range: [this.tint, '#3E95AA'] },
           opacity: { range: [0.7, 0.9], updater: { type: ParticleUpdater.CURVE,
             config: [{ from: 0.9, to: 0, startMillis: 300, endMillis: 2200, curve: Curve.EaseIn }] } },
           scale: { range: [0.8, 1.3], updater: { type: ParticleUpdater.CURVE,
@@ -233,12 +231,12 @@ export struct Pulse {
           velocity: { speed: [10, 30], angle: [255, 285] }
         },
         {
-          // Mid band: the cover's accent towards warm white.
+          // Mid band: 月白.
           emitter: {
             particle: { type: ParticleType.POINT, config: { radius: 2.0 }, count: 200, lifetime: 1500, lifetimeRange: 300 },
             emitRate: 0, shape: ParticleEmitterShape.RECTANGLE
           },
-          color: { range: [this.tint, '#FFE6C7'] },
+          color: { range: ['#D6ECF0', '#9AD3E2'] },
           opacity: { range: [0.75, 0.95], updater: { type: ParticleUpdater.CURVE,
             config: [{ from: 0.95, to: 0, startMillis: 200, endMillis: 1500, curve: Curve.EaseIn }] } },
           scale: { range: [0.7, 1.2], updater: { type: ParticleUpdater.CURVE,
@@ -246,12 +244,12 @@ export struct Pulse {
           velocity: { speed: [30, 60], angle: [240, 300] }
         },
         {
-          // High band: small, fast sparks, cool white.
+          // High band: small, fast sparks, white touched with 藕荷.
           emitter: {
             particle: { type: ParticleType.POINT, config: { radius: 1.1 }, count: 240, lifetime: 900, lifetimeRange: 200 },
             emitRate: 0, shape: ParticleEmitterShape.RECTANGLE
           },
-          color: { range: ['#FFFFFF', '#BFE3FF'] },
+          color: { range: ['#FFFFFF', '#E4C6D0'] },
           opacity: { range: [0.8, 1.0], updater: { type: ParticleUpdater.CURVE,
             config: [{ from: 1.0, to: 0, startMillis: 100, endMillis: 900, curve: Curve.EaseIn }] } },
           scale: { range: [0.6, 1.4], updater: { type: ParticleUpdater.CURVE,

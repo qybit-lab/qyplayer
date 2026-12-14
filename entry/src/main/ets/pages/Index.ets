@@ -14,12 +14,12 @@ import { Pulse } from './Pulse';
 PersistentStorage.persistProp('qyMotion', true);
 PersistentStorage.persistProp('qyPulseLook', 'line');
 
-const BACK: string = '#101115';
-const SURFACE: string = '#22242A';
-const TEXT: string = '#F8F6F1';
-const DIM: string = '#B5B5BE';
-const MUTED: string = '#90919E';
-const ACCENT: string = '#F5C793';
+const BACK: string = '#0B1620';
+const SURFACE: string = '#15242F';
+const TEXT: string = '#EEF6F8';
+const DIM: string = '#A9BEC8';
+const MUTED: string = '#7F96A2';
+const ACCENT: string = '#63BBD0';
 const RULE: string = '#29FFFFFF';
 
 class LibraryRow {
@@ -123,13 +123,13 @@ struct Index {
       const elegant = uiMaterial.getGlobalMaterialLevel() !== uiMaterial.MaterialLevel.SMOOTH;
       this.material = new uiMaterial.ImmersiveMaterial({
         style: elegant ? uiMaterial.ImmersiveStyle.REGULAR : uiMaterial.ImmersiveStyle.THIN,
-        applyShadow: true, materialColor: '#C32B2B32'
+        applyShadow: true, materialColor: '#C3142430'
       });
       const animated = this.dynamic && !this.reduceMotion;
       this.lens = new uiMaterial.ImmersiveMaterial({
-        style: uiMaterial.ImmersiveStyle.THIN, materialColor: '#9A35343B',
+        style: uiMaterial.ImmersiveStyle.THIN, materialColor: '#9A1C2C37',
         interactive: animated, applyShadow: false,
-        lightEffect: elegant && animated ? { color: '#FFDBAD' } : null
+        lightEffect: elegant && animated ? { color: '#C9EAF2' } : null
       });
     }
   }
@@ -531,7 +531,7 @@ struct Index {
       if (row.track === undefined) {
         Stack() {
           this.Icon($r('app.media.ic_folder'), 24, ACCENT)
-        }.width(46).height(46).backgroundColor('#16F5C793').borderRadius(13)
+        }.width(46).height(46).backgroundColor('#1C63BBD0').borderRadius(13)
       } else if (row.track.uri === this.trackUri) {
         Image(this.details?.cover ?? this.poster(row.track.uri)).objectFit(ImageFit.Cover)
           .width(46).height(46).borderRadius(12)
@@ -597,7 +597,7 @@ struct Index {
           Image($r('app.media.horizon_2')).width(128).height(128).borderRadius(16)
             .rotate({ angle: 15 }).offset({ x: 44, y: 12 })
           Image($r('app.media.horizon_0')).width(142).height(142).borderRadius(18)
-            .shadow({ radius: 18, color: '#7508090F', offsetY: 7 })
+            .shadow({ radius: 18, color: '#75050B10', offsetY: 7 })
         }.width('100%').height(184)
         Text(this.libraryTitle ? '这里没有可播放的音乐' : '从你的音乐开始')
           .fontSize(24).fontWeight(FontWeight.Bold).fontColor(TEXT)
@@ -618,7 +618,7 @@ struct Index {
         this.Icon($r('app.media.ic_pulse'), 20, ACCENT)
         Text(this.reduceMotion ? '原音律动 · 系统减少动画' : '原音律动').fontColor(TEXT)
           .fontSize(15).layoutWeight(1).margin({ left: 12 })
-        Toggle({ type: ToggleType.Switch, isOn: this.dynamic && !this.reduceMotion }).selectedColor('#BB8250')
+        Toggle({ type: ToggleType.Switch, isOn: this.dynamic && !this.reduceMotion }).selectedColor('#3E95AA')
           .enabled(!this.reduceMotion).onChange((value: boolean) => { this.dynamic = value; })
       }.height(44).width('100%')
       if (this.dynamic && !this.reduceMotion) {
@@ -910,8 +910,7 @@ struct Index {
       Blank()
       if (this.dynamic && !this.reduceMotion) {
         Pulse({ motionAllowed: this.foreground && this.screenOn && this.route === 'player' && this.panel === 'cover',
-          playing: this.status?.playing === 1, tint: this.tint(), identity: this.trackUri, look: this.pulseLook,
-          ambient: this.details?.ambient ?? '#27262C' })
+          playing: this.status?.playing === 1, tint: this.tint(), identity: this.trackUri, look: this.pulseLook })
       } else {
         Text(this.reduceMotion ? '已跟随系统减少动态效果' : '静态模式').height(50).fontSize(12).fontColor(MUTED)
       }
@@ -976,8 +975,8 @@ struct Index {
             .border({ color: RULE, width: 0.7, radius: 4 }).padding({ left: 4, right: 4, top: 2, bottom: 2 })
         }
         if (this.spatial) {
-          Text('空间音频').fontColor('#FFAB89').fontSize(10)
-            .border({ color: '#55FFAB89', width: 0.7, radius: 4 }).padding({ left: 4, right: 4, top: 2, bottom: 2 })
+          Text('空间音频').fontColor('#F0A986').fontSize(10)
+            .border({ color: '#55F0A986', width: 0.7, radius: 4 }).padding({ left: 4, right: 4, top: 2, bottom: 2 })
         }
         if (this.outputDevice.includes('蓝牙') || this.outputDevice.includes('USB')) {
           Text(routeBadge(this.outputDevice)).fontColor(this.tint()).fontSize(10).fontFamily('monospace')
@@ -1081,7 +1080,7 @@ struct Index {
       }
     }.width('100%').height('100%').backgroundColor(BACK)
       .linearGradient({ angle: 180, colors: [
-        [this.route === 'player' ? this.details?.ambient ?? '#27262C' : '#20212A', 0],
+        [this.route === 'player' ? this.details?.ambient ?? '#13232D' : '#101D27', 0],
         [BACK, 0.83]
       ] })
   }

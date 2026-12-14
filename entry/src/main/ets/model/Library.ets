@@ -31,8 +31,8 @@ export class TrackDetails {
   duration: number = 0;
   kbps: number = 0;
   cover?: image.PixelMap;
-  accent: string = '#F5C793';
-  ambient: string = '#27262C';
+  accent: string = '#63BBD0';
+  ambient: string = '#13232D';
   lyrics: Line[] = [];
   /** The LRC text as read, for the system media controls (lock screen). */
   lyricText: string = '';
@@ -211,7 +211,7 @@ export async function readDetails(track: Track): Promise<TrackDetails> {
       details.cover = await extractor.fetchAlbumCover();
       if (details.cover !== undefined) {
         const color = await (await effectKit.createColorPicker(details.cover)).getMainColor();
-        details.accent = tinted(color, 0.32, 255);
+        // The accent stays the app's 霁青; the cover only tints the backdrop.
         details.ambient = tinted(color, 0.30, 18);
       }
     } catch (_) {
