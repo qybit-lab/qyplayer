@@ -130,23 +130,36 @@ int64_t qy_oh_underflows(OH_AudioRenderer *renderer)
     return OH_AudioRenderer_GetUnderflowCount(renderer, &count) == AUDIOSTREAM_SUCCESS ? (int64_t)count : -1;
 }
 
+// Monotonic now in ns, the clock OHAudio timestamps use.
+int64_t qy_oh_now_ns(void)
+{
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+        return -1;
+    }
+    return (int64_t)now.tv_sec * 1000000000LL + now.tv_nsec;
+}
+
 // Frames presented by now: the last position committed to hardware,
 // extrapolated with the monotonic clock the timestamp uses. -1 while the
-// stream is not running, before its first commit, or when the stamp is stale.
-int64_t qy_oh_presented(OH_AudioRenderer *renderer, int32_t rate)
+// stream is not running, before its first commit, or for a stamp taken before
+// `not_before_ns` (the last start: a stamp from before a pause would run the
+// clock ahead). Low-power (offload) routes update the stamp rarely, so stamps
+// up to 10 s old are extrapolated rather than dropped.
+int64_t qy_oh_presented(OH_AudioRenderer *renderer, int32_t rate, int64_t not_before_ns)
 {
     int64_t frames = 0;
     int64_t stamp = 0;
-    struct timespec now;
-    if (rate <= 0 || OH_AudioRenderer_GetAudioTimestampInfo(renderer, &frames, &stamp) != AUDIOSTREAM_SUCCESS ||
-        frames < 0 || clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+    int64_t now = qy_oh_now_ns();
+    if (rate <= 0 || now < 0 || OH_AudioRenderer_GetAudioTimestampInfo(renderer, &frames, &stamp) != AUDIOSTREAM_SUCCESS ||
+        frames < 0 || stamp < not_before_ns) {
         return -1;
     }
-    int64_t elapsed = (int64_t)now.tv_sec * 1000000000LL + now.tv_nsec - stamp;
+    int64_t elapsed = now - stamp;
     if (elapsed < 0) {
         elapsed = 0;
     }
-    if (elapsed > 500000000LL) {
+    if (elapsed > 10000000000LL) {
         return -1;
     }
     return frames + elapsed * rate / 1000000000LL;

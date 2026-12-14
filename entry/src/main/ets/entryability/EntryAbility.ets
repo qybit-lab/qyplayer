@@ -1,11 +1,42 @@
-import { UIAbility } from '@kit.AbilityKit';
+import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';
+import { rpc } from '@kit.IPCKit';
 import { commonEventManager } from '@kit.BasicServicesKit';
 import { accessibility } from '@kit.AccessibilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { playback } from '../model/Playback';
 
+// The 'call' interface requires a Parcelable reply; the card ignores it.
+class Done implements rpc.Parcelable {
+  marshalling(out: rpc.MessageSequence): boolean {
+    out.writeInt(0);
+    return true;
+  }
+
+  unmarshalling(_in: rpc.MessageSequence): boolean {
+    return true;
+  }
+}
+
+const CARD_METHODS: string[] = ['toggle', 'next', 'previous'];
+
 export default class EntryAbility extends UIAbility {
+  // Card buttons arrive as 'call' events, also while the app has no window:
+  // the system starts this ability in the background.
+  onCreate(_want: Want, _launch: AbilityConstant.LaunchParam): void {
+    for (const method of CARD_METHODS) {
+      try {
+        this.callee.on(method, (_data: rpc.MessageSequence): rpc.Parcelable => {
+          playback.init(this.context);
+          playback.fromCard(method).catch(() => hilog.error(0x0230, 'qyplayer', 'Card command failed'));
+          return new Done();
+        });
+      } catch (_) {
+        hilog.error(0x0230, 'qyplayer', 'Card commands unavailable');
+      }
+    }
+  }
+
   private screenEvents?: commonEventManager.CommonEventSubscriber;
   private destroyed: boolean = false;
 
@@ -56,6 +87,11 @@ export default class EntryAbility extends UIAbility {
 
   onDestroy(): void {
     this.destroyed = true;
+    for (const method of CARD_METHODS) {
+      try {
+        this.callee.off(method);
+      } catch (_) {}
+    }
     playback.destroy();
     if (this.screenEvents !== undefined) {
       try {

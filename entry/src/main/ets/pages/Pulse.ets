@@ -1,8 +1,6 @@
-import { taskpool } from '@kit.ArkTS';
 import { ComponentActive, ComponentInactive } from '@kit.ArkUI';
 import * as native from 'libqy.so';
 import { trace } from '../model/Trace';
-import { spectrum } from '../model/Spectrum';
 
 @Component
 export struct Pulse {
@@ -18,7 +16,6 @@ export struct Pulse {
   private canvas: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
   private ready: boolean = false;
   private active: boolean = true;
-  private busy: boolean = false;
   private epoch: number = 0;
   private timer: number = -1;
   private lastSample: number = 0;
@@ -92,7 +89,9 @@ export struct Pulse {
     }
   }
 
-  private async sample(): Promise<void> {
+  // The band levels come with the window from the native side (a 512-point
+  // FFT in Rust, tens of microseconds), so there is no worker to fail.
+  private sample(): void {
     const data = native.visual();
     if (data === undefined) {
       this.empty++;
@@ -100,30 +99,17 @@ export struct Pulse {
       return;
     }
     this.received++;
-    // Always draw actual PCM. This is a bounded 512-sample drawing operation,
-    // outside of both rendering callbacks. FFT stays in the TaskPool.
     const next = trace(data.pcm);
-    if (next[3] > 0) {
+    const bands = data.bands;
+    if (next[3] > 0 && bands.length === 4 && bands[3] > 0 &&
+      bands.every((v: number) => Number.isFinite(v))) {
+      this.fft++;
+      for (let i = 0; i < 3; i++) { next[i] = bands[i]; }
+    } else if (next[3] > 0) {
+      this.fallback++;
       for (let i = 0; i < 3; i++) { next[i] = this.targets[i] * 0.8; }
     }
     this.targets = next;
-    if (this.busy || next[3] === 0) { return; }
-    this.busy = true;
-    const epoch = this.epoch;
-    try {
-      const values = await taskpool.execute(new taskpool.Task(spectrum, data.pcm, data.rate)) as number[];
-      if (epoch !== this.epoch || !this.playing) { return; }
-      if (values.length === 4 && values[3] > 0 && values.every((v: number) => Number.isFinite(v))) {
-        this.fft++;
-        for (let i = 0; i < 3; i++) { next[i] = values[i]; }
-      } else {
-        this.fallback++;
-      }
-    } catch (_) {
-      if (epoch === this.epoch) { this.fallback++; }
-    } finally {
-      this.busy = false;
-    }
   }
 
   private frame(): void {

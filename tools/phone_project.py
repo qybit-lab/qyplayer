@@ -25,7 +25,7 @@ def verify(hap):
         raise ValueError("Bundle or version differs from AppScope. Rebuild the HAP before packaging.")
     if not (app["debug"] and
             app["compileSdkType"] == "HarmonyOS" and app["compileSdkVersion"].startswith("26.0.1.") and
-            app["targetAPIVersion"] == app["minAPIVersion"] == 260001026 and
+            app["targetAPIVersion"] == 260001026 and app["minAPIVersion"] == 260000026 and
             entry["deviceTypes"] == ["phone"] and entry["mainElement"] == "EntryAbility"):
         raise ValueError("Unexpected bundle, build mode, SDK or device target")
     if {n for n in hap.namelist() if n.endswith(".so")} != LIBS:

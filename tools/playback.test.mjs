@@ -32,7 +32,7 @@ test('new track, format and natural boundaries arrive without a tick interval or
   }
   const pending = [];
   const { playback, Command } = load('Playback', {
-    store: { init() {}, savePlace() {} }, SavedPlace: class {},
+    store: { init() {}, savePlace() {} }, SavedPlace: class {}, widget: { init() {}, show() {} },
     Route: class { start() {} update() {} stop() {} },
     native, TrackDetails, setInterval: () => -1, clearInterval: () => {},
     readDetails: () => new Promise(resolve => pending.push(resolve))
@@ -95,7 +95,7 @@ test('one-tap lyric alignment uses live track time and preserves the original LR
   const { parseLrc, currentLine, linePosition } = load('Lyrics', {}, '{parseLrc,currentLine,linePosition}');
   const state = { generation: 2, track: 3, outputRate: 96000, positionMs: 2350.4 };
   const { playback, streamEffectLabel } = load('Playback', {
-    store: { init() {}, savePlace() {} }, SavedPlace: class {},
+    store: { init() {}, savePlace() {} }, SavedPlace: class {}, widget: { init() {}, show() {} },
     Route: class {}, native: { snapshot: () => state }
   }, '{playback,streamEffectLabel}');
   const lines = parseLrc('[offset:50]\n[00:01.00]first\n[00:03.00]second');
@@ -152,7 +152,7 @@ test('only the matched stream can name the route, including late USB and Bluetoo
   assert.equal(name,'');
 });
 
-test('PCM trace remains visible after FFT failure, then settles on pause and stops in the background', async () => {
+test('PCM trace remains visible without band levels, then settles on pause and stops in the background', async () => {
   const trace = load('Trace',{},'trace');
   const signal = Float32Array.from({length:512}, (_,i) => Math.sin(2*Math.PI*i/107)*0.21);
   assert.ok(trace(new Float32Array(512)).every(n=>n===0));
@@ -164,9 +164,8 @@ test('PCM trace remains visible after FFT failure, then settles on pause and sto
   const heights = [];
   const commands = [];
   const mocks = {
-    taskpool:{Task: class {}, execute: async () => { throw new Error('no FFT'); }},
-    spectrum:()=>{}, trace, setInterval:()=>42,clearInterval:()=>{},
-    native:{command:(_,on)=>commands.push(on),visual:()=>({pcm:signal,rate:44100})},
+    trace, setInterval:()=>42,clearInterval:()=>{},
+    native:{command:(_,on)=>commands.push(on),visual:()=>({pcm:signal,rate:44100,bands:[0,0,0,0]})},
     AppStorage:{setOrCreate(){}}, RenderingContextSettings:class {},
     CanvasRenderingContext2D:class {
       width=320; height=50;
@@ -179,7 +178,7 @@ test('PCM trace remains visible after FFT failure, then settles on pause and sto
   Object.assign(pulse,{ready:true,playing:true,motionAllowed:true,tint:'#FFDD99'});
   pulse.sync();
   assert.equal(commands.at(-1),1);
-  await pulse.sample();
+  pulse.sample();
   assert.equal(pulse.fallback,1);
   for (let i=0;i<8;i++){pulse.lastSample=Date.now();pulse.frame();}
   assert.ok(Math.max(...heights)-Math.min(...heights)>10);
@@ -212,25 +211,34 @@ test('AVSession supports precisely the three player modes, controls and reports 
     setSupportedLoopModes: async v=>modes.push(...v),
     setLaunchAbility:async()=>{}, setMediaCenterControlType:async()=>{}, activate:async()=>{},
     setAVPlaybackState: async v=>pushed.push(v.loopMode),
-    setAVMetadata: async ()=>{}
+    setAVMetadata: async v=>lines.push(v.singleLyricText),
+    enableDesktopLyric: async v=>{ desktop = v; }
   };
-  const avSession = {LoopMode, PlaybackState:{PLAYBACK_STATE_PLAY:1},createAVSession: async()=>session};
+  const lines = [];
+  let desktop = false;
+  const avSession = {LoopMode, PlaybackState:{PLAYBACK_STATE_PLAY:1},createAVSession: async()=>session,
+    isDesktopLyricSupported: async()=>true};
+  const { currentLine, Line } = load('Lyrics', {}, '{currentLine, Line}');
   const wantAgent = {OperationType:{},WantAgentFlags:{}, getWantAgent:async()=>({})};
   const {playback, nextMode, modeName} = load('Playback', {
-    store: { init() {}, savePlace() {} }, SavedPlace: class {},
-    avSession, wantAgent, Route: class {}
+    store: { init() {}, savePlace() {} }, SavedPlace: class {}, widget: { init() {}, show() {} },
+    avSession, wantAgent, Route: class {}, currentLine, hilog: {warn() {}, error() {}}
   }, '{playback, nextMode, modeName}');
   playback.context={abilityInfo:{}};
   playback.command=(kind,mode)=>requests.push([kind,mode]);
   await playback.createSession();
+  assert.equal(desktop, true);
   assert.deepEqual(modes,[0,3,1]);
   assert.deepEqual(modes.map(modeName),['顺序播放','随机播放','单曲重复']);
   assert.deepEqual(modes.map(nextMode),[3,1,0]);
   for(const m of [0,3,1,2,4]) callbacks.get('setLoopMode')(m);
   assert.deepEqual(requests,[[5,0],[5,3],[5,1]]);
-  playback.details={title:'local'};
+  playback.details={title:'local', lyrics:[new Line(0,'one'), new Line(500,'two')]};
   for (const mode of modes) playback.publish('1/7',{playing:1,positionMs:13,durationMs:1000,mode});
   assert.deepEqual(pushed,modes);
+  // The current line follows the position, and is pushed when it changes.
+  playback.publish('1/7',{playing:1,positionMs:600,durationMs:1000,mode:1});
+  assert.deepEqual(lines,['one','two']);
 });
 
 test('a failed background task request is retried, not recorded as running', async () => {
@@ -244,7 +252,7 @@ test('a failed background task request is retried, not recorded as running', asy
   };
   const state = {generation: 1, track: 0, running: 1, playIntent: 1, focusLost: 0, streamId: 0};
   const {playback} = load('Playback', {
-    store: { init() {}, savePlace() {} }, SavedPlace: class {},
+    store: { init() {}, savePlace() {} }, SavedPlace: class {}, widget: { init() {}, show() {} },
     backgroundTaskManager, Route: class { update() {} }, Date: {now: () => now},
     native: {snapshot: () => state}, hilog: {error() {}, warn() {}}
   }, '{playback}');
@@ -295,7 +303,7 @@ test('NearLink and hearing aids are declared so the route is not reported as an 
 
 test('a playback problem becomes one plain prompt naming the track', () => {
   const { playback, problemText, directLabel } = load('Playback', {
-    store: { init() {}, savePlace() {} }, SavedPlace: class {},
+    store: { init() {}, savePlace() {} }, SavedPlace: class {}, widget: { init() {}, show() {} },
     Route: class {}, native: {}
   }, '{playback, problemText, directLabel}');
   playback.queues.set(3, [{title: '第一首'}, {title: '坏文件'}]);
@@ -320,15 +328,14 @@ test('particle look emits by band level while playing and stops when paused', as
     .replace(/@Prop @Watch\('[a-zA-Z]+'\) /g,'').replace(/@State /g,'').replace(/@Component(Inactive|Active)/g,'')+'}';
   const js = stripTypeScriptTypes(plain, {mode:'transform'});
   const mocks = {
-    taskpool:{Task: class {}, execute: async () => [0.8, 0.5, 0.3, 0.4]},
-    spectrum:()=>{}, trace, setInterval:()=>42,clearInterval:()=>{},
-    native:{command(){},visual:()=>({pcm:signal,rate:44100})},
+    trace, setInterval:()=>42,clearInterval:()=>{},
+    native:{command(){},visual:()=>({pcm:signal,rate:44100,bands:[0.8,0.5,0.3,0.4]})},
     AppStorage:{setOrCreate(){}}, RenderingContextSettings:class {}, CanvasRenderingContext2D:class {}
   };
   const pulse=Function(...Object.keys(mocks),js+'; return new Pulse()')(...Object.values(mocks));
   Object.assign(pulse,{ready:true,playing:true,motionAllowed:true,tint:'#FFDD99',look:'particles',span:300});
   pulse.sync();
-  await pulse.sample();
+  pulse.sample();
   for (let i=0;i<12;i++){pulse.lastSample=Date.now();pulse.frame();}
   assert.ok(pulse.rates[0] > 0, String(pulse.rates));
   assert.equal(pulse.emitters().length, 3);
@@ -354,7 +361,7 @@ test('a restored queue starts paused at the saved place, and pausing saves the p
   };
   class SavedPlace {}
   const { playback, Command } = load('Playback', {
-    store: { init() {}, savePlace: place => saved.push(place) }, SavedPlace,
+    store: { init() {}, savePlace: place => saved.push(place) }, SavedPlace, widget: { init() {}, show() {} },
     Route: class { start() {} update() {} stop() {} }, native,
     TrackDetails: class { constructor(t) { this.title = t.title; } },
     setInterval: () => -1, clearInterval: () => {}, readDetails: () => new Promise(() => {})
@@ -372,4 +379,94 @@ test('a restored queue starts paused at the saved place, and pausing saves the p
   assert.equal(saved.at(-1).uri, 'b');
   assert.equal(saved.at(-1).positionMs, 70500);
   assert.equal(saved.at(-1).rate, 96000);
+});
+
+test('a card button before any playback restores the last queue, then plays', async () => {
+  let state = { generation: 0, track: 0, running: 0, playIntent: 0, positionMs: 0, sourceRate: 0, mode: 0 };
+  const calls = [];
+  const native = {
+    setResolver() {}, clearResolver() {},
+    snapshot: () => ({ ...state }),
+    restore: (generation, count, track, ms) => {
+      calls.push(['restore', track, ms]);
+      state = { ...state, generation, track, running: 1 };
+    },
+    command: (kind, value) => {
+      calls.push(['command', kind]);
+      if (kind === 1) { state.playIntent = 1; }
+      if (kind === 0) { state.playIntent = 0; }
+    }
+  };
+  const tracks = [{ title: 'A', uri: 'a' }, { title: 'B', uri: 'b' }];
+  const library = { tracks };
+  let loads = 0;
+  const store = {
+    init() {}, savePlace() {},
+    restoreLibrary: async () => { loads++; return { library, usable: true }; },
+    loadPlace: async () => ({ uri: 'b', positionMs: 4000, rate: 44100, mode: 0 })
+  };
+  const { playback, Command } = load('Playback', {
+    store, SavedPlace: class {}, widget: { init() {}, show() {} },
+    Route: class { start() {} update() {} stop() {} }, native,
+    TrackDetails: class { constructor(t) { this.title = t.title; } },
+    setInterval: () => -1, clearInterval: () => {}, readDetails: () => new Promise(() => {}),
+    hilog: { warn() {}, error() {} }, avSession: { createAVSession: async () => { throw new Error('none'); } },
+    wantAgent: { OperationType: {}, WantAgentFlags: {}, getWantAgent: async () => ({}) }
+  }, '{playback, Command}');
+  playback.init({ filesDir: '/data' });
+  playback.init({ filesDir: '/other' });
+  await playback.fromCard('toggle');
+  assert.deepEqual(calls.filter(c => c[0] === 'restore'), [['restore', 1, 4000]]);
+  assert.deepEqual(calls.at(-1), ['command', Command.Resume]);
+  await playback.fromCard('toggle');
+  assert.deepEqual(calls.at(-1), ['command', Command.Pause]);
+  await playback.fromCard('next');
+  assert.deepEqual(calls.at(-1), ['command', Command.Next]);
+  // The page asking afterwards gets the same library without reading it again.
+  assert.equal((await playback.restoreLast()).library, library);
+  assert.equal(loads, 1);
+});
+
+test('card files: ids are kept once, a bad cover name is refused, the cover goes as an image fd', () => {
+  const files = new Map();
+  let nextFd = 10;
+  const open = new Map();
+  const fs = {
+    OpenMode: { READ_ONLY: 0, WRITE_ONLY: 1, CREATE: 64, TRUNC: 512 },
+    accessSync: p => files.has(p),
+    readTextSync: p => files.get(p),
+    openSync: (p, mode) => {
+      if (mode === 0 && !files.has(p)) { throw new Error('missing'); }
+      const fd = nextFd++;
+      open.set(fd, p);
+      return { fd };
+    },
+    writeSync: (fd, text) => files.set(open.get(fd), text),
+    closeSync: file => open.delete(typeof file === 'number' ? file : file.fd),
+    renameSync: (a, b) => { files.set(b, files.get(a)); files.delete(a); }
+  };
+  const formBindingData = { createFormBindingData: data => ({ data }) };
+  const card = load('Card', { fs, formBindingData },
+    '{CardState, readCard, writeCard, readForms, addForm, removeForm, bindingFor}');
+  card.addForm('/d', '1');
+  card.addForm('/d', '2');
+  card.addForm('/d', '1');
+  assert.deepEqual(card.readForms('/d'), ['2', '1']);
+  card.removeForm('/d', '2');
+  assert.deepEqual(card.readForms('/d'), ['1']);
+  const state = new card.CardState();
+  state.title = 'Song';
+  state.playing = true;
+  state.cover = '../../etc/passwd';
+  card.writeCard('/d', state);
+  assert.equal(card.readCard('/d').cover, '');
+  assert.equal(card.readCard('/d').title, 'Song');
+  files.set('/d/card-cover-1.jpg', 'jpeg');
+  state.cover = 'card-cover-1.jpg';
+  card.writeCard('/d', state);
+  const binding = card.bindingFor('/d', card.readCard('/d'));
+  assert.ok(binding.fd >= 0);
+  assert.equal(binding.data.data.coverName, 'card-cover-1.jpg');
+  assert.equal(binding.data.data.formImages['card-cover-1.jpg'], binding.fd);
+  assert.equal(binding.data.data.playing, true);
 });

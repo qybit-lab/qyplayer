@@ -34,7 +34,8 @@ unsafe extern "C" {
     fn qy_oh_start(renderer: *mut c_void) -> i32;
     fn qy_oh_pause(renderer: *mut c_void) -> i32;
     fn qy_oh_position(renderer: *mut c_void) -> i64;
-    fn qy_oh_presented(renderer: *mut c_void, rate: i32) -> i64;
+    fn qy_oh_presented(renderer: *mut c_void, rate: i32, not_before_ns: i64) -> i64;
+    fn qy_oh_now_ns() -> i64;
     fn qy_oh_underflows(renderer: *mut c_void) -> i64;
     fn qy_oh_direct_supported(rate: i32, channels: i32, sample: i32) -> i32;
     fn qy_oh_offload_supported(rate: i32, channels: i32, sample: i32) -> i32;
@@ -409,9 +410,9 @@ impl Pending {
     /// device and Bluetooth latency. The UI clock subtracts them. Implausible
     /// values (beyond `backlog_cap`, e.g. right after a route change resets the
     /// position) keep the previous estimate.
-    fn measure_backlog(&self, renderer: *mut c_void) {
+    fn measure_backlog(&self, renderer: *mut c_void, started_ns: i64) {
         let rate = self.format.sample_rate();
-        let presented = unsafe { qy_oh_presented(renderer, rate as i32) };
+        let presented = unsafe { qy_oh_presented(renderer, rate as i32, started_ns) };
         let written = self.callback.last_media_frame.load(Acquire);
         if let Ok(presented) = u64::try_from(presented) {
             let backlog = written.saturating_sub(presented);
@@ -428,6 +429,8 @@ impl Pending {
         // System underflows of earlier streams, plus this stream's count.
         let underflow_base = self.shared.system_underflows.load(Relaxed);
         let mut polls = 0u32;
+        // When the stream last started; timestamps taken before it are stale.
+        let mut started_ns = i64::MAX;
 
         loop {
             if ctl.stop.load(Acquire) {
@@ -466,13 +469,16 @@ impl Pending {
                     return api_error(if want_play { ApiOp::Start } else { ApiOp::Wait }, result);
                 }
                 playing = want_play;
+                if playing {
+                    started_ns = unsafe { qy_oh_now_ns() };
+                }
                 drain = None;
             }
             self.shared
                 .queued
                 .store(self.callback.queued.load(Relaxed), Relaxed);
             if playing {
-                self.measure_backlog(renderer);
+                self.measure_backlog(renderer, started_ns);
             }
             let low = self.callback.queue_low.load(Relaxed);
             if low != u64::MAX {

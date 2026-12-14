@@ -8,7 +8,9 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import * as native from 'libqy.so';
 import { NativeStatus } from 'libqy.so';
 import { Library, readDetails, Track, TrackDetails } from './Library';
-import { SavedPlace, store } from './Store';
+import { RestoredLibrary, SavedPlace, store } from './Store';
+import { widget } from './Widget';
+import { currentLine } from './Lyrics';
 
 export enum Command {
   Pause = 0,
@@ -105,10 +107,17 @@ class Playback {
   private noticeSeen: number = 0;
   private placeSavedAt: number = 0;
   private placeKey: string = '';
+  private lyricShown: string = '';
+  private restored?: Promise<RestoredLibrary | undefined>;
 
+  /** Idempotent: a card button can start the app in the background before its window. */
   init(context: common.UIAbilityContext): void {
+    if (this.context !== undefined) {
+      return;
+    }
     this.context = context;
     store.init(context);
+    widget.init(context.filesDir);
     this.route.start();
     native.setResolver((generation: number, index: number): number => {
       const track = this.queues.get(generation)?.[index];
@@ -183,6 +192,15 @@ class Playback {
         avSession.LoopMode.LOOP_MODE_SHUFFLE, avSession.LoopMode.LOOP_MODE_SINGLE]);
       await session.setMediaCenterControlType(['playPrevious', 'playNext']);
       await session.activate();
+      try {
+        // System desktop lyrics (API 23): the system draws the lines from the
+        // metadata above; the user turns them on in the system controls.
+        if (await avSession.isDesktopLyricSupported()) {
+          await session.enableDesktopLyric(true);
+        }
+      } catch (_) {
+        hilog.warn(DOMAIN, TAG, 'Desktop lyrics unavailable');
+      }
       if (this.context !== context) {
         await session.destroy();
         return;
@@ -267,6 +285,45 @@ class Playback {
     this.tick();
   }
 
+  /**
+   * The library from the last run, with the queue put back paused where it
+   * stopped. Runs once; the page and the card buttons share the result.
+   */
+  restoreLast(): Promise<RestoredLibrary | undefined> {
+    if (this.restored === undefined) {
+      this.restored = this.loadLast();
+    }
+    return this.restored;
+  }
+
+  private async loadLast(): Promise<RestoredLibrary | undefined> {
+    const restored = await store.restoreLibrary();
+    if (restored !== undefined && restored.usable && restored.library.tracks.length > 0) {
+      const place = await store.loadPlace();
+      const track = place !== undefined ?
+        restored.library.tracks.find((t: Track) => t.uri === place.uri) : undefined;
+      if (place !== undefined && track !== undefined) {
+        this.restore(restored.library, track, place);
+      }
+    }
+    return restored;
+  }
+
+  /** A home screen card button. Before anything was played, resume the last queue. */
+  async fromCard(method: string): Promise<void> {
+    if (native.snapshot().running === 0) {
+      await this.restoreLast();
+    }
+    const state = native.snapshot();
+    if (method === 'toggle') {
+      this.command(state.playIntent > 0 ? Command.Pause : Command.Resume);
+    } else if (method === 'next') {
+      this.command(Command.Next);
+    } else if (method === 'previous') {
+      this.command(Command.Previous);
+    }
+  }
+
   /** Save where playback is, at most every 5 s unless forced. */
   private rememberPlace(state: NativeStatus, force: boolean): void {
     const track = this.track(state);
@@ -295,7 +352,10 @@ class Playback {
       this.prepareSession().then(() => {
         this.publishedKey = '';
         this.tick();
-      }).catch(() => hilog.error(DOMAIN, TAG, 'AVSession initialization failed'));
+      }).catch(() => {
+        this.systemMessage = '系统播控初始化失败';
+        hilog.error(DOMAIN, TAG, 'AVSession initialization failed');
+      });
     }
     native.command(kind, Math.max(0, Math.min(4294967295, Math.round(value))));
     if (kind !== Command.Visual && this.context !== undefined) {
@@ -356,6 +416,10 @@ class Playback {
         }
       }
       this.publish(key, state);
+      const shown = this.details;
+      if (shown !== undefined) {
+        widget.show(shown.title, shown.artist || shown.album, state.playIntent > 0, shown.cover);
+      }
       if (state.playIntent > 0) {
         this.rememberPlace(state, false);
       }
@@ -397,14 +461,19 @@ class Playback {
     const activity = state.playing > 0 ? avSession.PlaybackState.PLAYBACK_STATE_PLAY :
       state.running > 0 ? avSession.PlaybackState.PLAYBACK_STATE_PAUSE : avSession.PlaybackState.PLAYBACK_STATE_STOP;
     const loopMode = systemMode(state.mode);
+    // The line being sung, for system surfaces that show one line (lock screen,
+    // live views); `lyric` carries the whole LRC for those that sync it themselves.
+    const index = currentLine(details.lyrics, elapsedTime, this.track(state)?.lyricOffsetMs ?? 0);
+    const line = index >= 0 ? details.lyrics[index].text : '';
     // Push position on seeks, state changes, and once per second during playback.
     const stamp = key + '/' + activity + '/' + loopMode + '/' + Math.floor(elapsedTime / 1000);
-    if (this.publishedKey === stamp) {
+    if (this.publishedKey === stamp && line === this.lyricShown) {
       return;
     }
     const previous = this.publishedKey;
     this.publishedKey = stamp;
-    if (!previous.startsWith(key + '/')) {
+    if (!previous.startsWith(key + '/') || line !== this.lyricShown) {
+      this.lyricShown = line;
       const metadata: avSession.AVMetadata = {
         assetId: key,
         title: details.title,
@@ -412,10 +481,13 @@ class Playback {
         album: details.album,
         duration: Math.round(state.durationMs || details.duration),
         mediaImage: details.cover,
-        // The LRC text lets the system media controls show lyrics where they support it.
-        lyric: details.lyricText || undefined
+        lyric: details.lyricText || undefined,
+        singleLyricText: line || undefined
       };
       session.setAVMetadata(metadata).catch(() => hilog.warn(DOMAIN, TAG, 'AVSession metadata update failed'));
+    }
+    if (previous === stamp) {
+      return;
     }
     session.setAVPlaybackState({
       state: activity, position: { elapsedTime: elapsedTime, updateTime: updateTime }, loopMode: loopMode, speed: 1

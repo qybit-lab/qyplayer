@@ -1,6 +1,6 @@
 # qyplayer
 
-HarmonyOS 7 本地音乐播放器，播放内核为 [QyBit](https://github.com/qybit-lab/qybit)。工程兼容和目标 API 均为 **26.0.1**，用同版本的 DevEco SDK 编译。安装包只面向 **arm64-v8a 手机**。
+HarmonyOS 7 本地音乐播放器，播放内核为 [QyBit](https://github.com/qybit-lab/qybit)。最低兼容 API 为 **26.0.0**（鸿蒙 7 首个版本即可安装），目标 API 为 **26.0.1**，用 26.0.1 的 DevEco SDK 编译。安装包只面向 **arm64-v8a 手机**。
 
 ## 功能
 
@@ -26,7 +26,7 @@ FLAC 的完整性由解码器逐帧检查：每帧的帧头 CRC-8 与整帧 CRC-
 
 ## 构建和手机安装
 
-**只想试装**　使用带预编译库的 DevEco ZIP，按照[真机试装说明](docs/phone.md)在电脑上自动签名并运行。未签名 HAP 无法直接安装到普通零售手机。应用包名为 `lab.qybit.player`，版本为 `0.4.0`。详见[需求与验收对照](docs/acceptance.md)。
+**只想试装**　使用带预编译库的 DevEco ZIP，按照[真机试装说明](docs/phone.md)在电脑上自动签名并运行。未签名 HAP 无法直接安装到普通零售手机。应用包名为 `lab.qybit.player`，版本为 `0.5.0`。详见[需求与验收对照](docs/acceptance.md)。
 
 ### 从源码构建
 

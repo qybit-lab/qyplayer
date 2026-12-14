@@ -155,7 +155,7 @@ struct Index {
     if (this.count > 0) {
       return;
     }
-    const restored = await store.restoreLibrary();
+    const restored = await playback.restoreLast();
     if (restored === undefined || restored.library.tracks.length === 0 || this.count > 0) {
       return;
     }
@@ -164,11 +164,6 @@ struct Index {
       return;
     }
     this.adopt(restored.library);
-    const place = await store.loadPlace();
-    const track = place ? restored.library.tracks.find((t: Track) => t.uri === place.uri) : undefined;
-    if (place !== undefined && track !== undefined && this.library === restored.library) {
-      playback.restore(restored.library, track, place);
-    }
     if (restored.library.root.length > 0) {
       try {
         const fresh = await scanFolder(restored.library.root);

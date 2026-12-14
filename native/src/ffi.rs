@@ -121,10 +121,10 @@ extern "C" fn qy_snapshot(
     diagnostic: &mut [c_char; 768],
 ) {
     let player = Player::global();
-    let state = player.shared.lock();
+    let mut state = player.shared.lock();
     let heard = state
         .status
-        .map(|status| heard(&player.shared, &state, status));
+        .map(|status| heard(&player.shared, &mut state, status));
     *out = Snapshot {
         generation: state.generation,
         track: heard.map_or(state.track, |h| h.track),
@@ -219,6 +219,41 @@ struct Heard {
 
 fn heard(
     shared: &crate::player::Shared,
+    state: &mut crate::player::State,
+    status: qy_player::Status,
+) -> Heard {
+    let heard = estimate(shared, state, status);
+    // The estimate can step back when a new timestamp corrects an extrapolation
+    // (low-power routes stamp rarely). Within one track and seek, hold the
+    // shown position until the audio catches up instead of moving backwards;
+    // a larger step (more than two seconds) is a real jump and is shown.
+    let key = crate::player::Shown {
+        generation: state.generation,
+        track: heard.track,
+        seeks: status.user_seeks,
+        frames: heard.frames,
+    };
+    let limit = heard.source.map_or(0, |f| 2 * u64::from(f.sample_rate()));
+    if let Some(last) = state.shown
+        && last
+            == (crate::player::Shown {
+                frames: last.frames,
+                ..key
+            })
+        && heard.frames < last.frames
+        && last.frames - heard.frames <= limit
+    {
+        return Heard {
+            frames: last.frames,
+            ..heard
+        };
+    }
+    state.shown = Some(key);
+    heard
+}
+
+fn estimate(
+    shared: &crate::player::Shared,
     state: &crate::player::State,
     status: qy_player::Status,
 ) -> Heard {
@@ -261,7 +296,7 @@ extern "C" fn qy_analyze(samples: &[f32; WINDOW], rate: u32, out: &mut [f64; 4])
 #[unsafe(no_mangle)]
 extern "C" fn qy_visual(out: &mut [f32; WINDOW]) -> u32 {
     let player = Player::global();
-    let state = player.shared.lock();
+    let mut state = player.shared.lock();
     match state.status {
         Some(status)
             if player.shared.visual.enabled()
@@ -269,7 +304,7 @@ extern "C" fn qy_visual(out: &mut [f32; WINDOW]) -> u32 {
                 && status.active
                 && !status.paused =>
         {
-            let heard = heard(&player.shared, &state, status);
+            let heard = heard(&player.shared, &mut state, status);
             player.shared.visual.read(heard.track, heard.frames, out)
         }
         _ => 0,

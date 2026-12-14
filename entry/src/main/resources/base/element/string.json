@@ -1,3 +1,24 @@
-{ "string": [
-  { "name": "app_description", "value": "高保真本地音乐播放器" }
-] }
+{
+  "string": [
+    {
+      "name": "app_description",
+      "value": "高保真本地音乐播放器"
+    },
+    {
+      "name": "widget_name",
+      "value": "正在播放"
+    },
+    {
+      "name": "widget_description",
+      "value": "显示当前歌曲，可直接播放、暂停和切歌"
+    },
+    {
+      "name": "form_ability_label",
+      "value": "qyplayer 卡片"
+    },
+    {
+      "name": "form_ability_description",
+      "value": "桌面播放卡片"
+    }
+  ]
+}

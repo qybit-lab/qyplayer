@@ -52,6 +52,8 @@ export interface NativeStatus {
 export interface PcmWindow {
   pcm: Float32Array;
   rate: number;
+  /** Low, mid and high band levels and the RMS level of this window, each 0..1. */
+  bands: number[];
 }
 
 export const setResolver: (open: (generation: number, track: number) => number, changed: () => void) => void;
@@ -63,5 +65,4 @@ export const restore: (generation: number, count: number, track: number, millis:
 export const command: (kind: number, value: number) => void;
 export const snapshot: () => NativeStatus;
 export const visual: () => PcmWindow | undefined;
-export const analyze: (pcm: Float32Array, rate: number) => number[];
 export const peakRss: () => number;
