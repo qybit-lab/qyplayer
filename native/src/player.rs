@@ -128,6 +128,15 @@ pub(crate) struct Tail {
     pub source: Option<qy_pcm_format::SourceFormat>,
 }
 
+/// A position the UI was given: which track and seek it belongs to, in frames.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Shown {
+    pub generation: u32,
+    pub track: u32,
+    pub seeks: u32,
+    pub frames: u64,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Parked {
     pub millis: u32,
@@ -151,6 +160,8 @@ pub(crate) struct State {
     pub tail: Option<Tail>,
     /// A restored queue waiting for the user to resume, see `Player::restore`.
     pub parked: Option<Parked>,
+    /// The last position shown, see `ffi::heard`.
+    pub shown: Option<Shown>,
     pub error: String,
     pub running: bool,
     pub order: Order,

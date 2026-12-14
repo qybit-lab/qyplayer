@@ -57,7 +57,7 @@ impl Drop for Fixture {
 
 // Simulate the OHAudio service. Close takes the same guard, so the callback
 // context cannot be freed while a test is issuing a request.
-fn pump_until(limit_ms: u64, condition: impl Fn(&Snapshot) -> bool) -> Snapshot {
+fn pump_until(limit_ms: u64, mut condition: impl FnMut(&Snapshot) -> bool) -> Snapshot {
     let begin = std::time::Instant::now();
     let mut bytes = [0_u8; 65536];
     loop {
@@ -179,13 +179,17 @@ extern "C" fn tail_wait(_: *mut c_void, _: i32) -> i32 {
     400
 }
 #[unsafe(export_name = "qy_oh_presented")]
-extern "C" fn presented(_: *mut c_void, _: i32) -> i64 {
+extern "C" fn presented(_: *mut c_void, _: i32, _: i64) -> i64 {
     let d = DRIVER.lock().unwrap();
     if d.stale_clock {
         -1
     } else {
         (d.position - d.lag).max(0)
     }
+}
+#[unsafe(export_name = "qy_oh_now_ns")]
+extern "C" fn now_ns() -> i64 {
+    0
 }
 #[unsafe(export_name = "qy_oh_underflows")]
 extern "C" fn underflows(_: *mut c_void) -> i64 {
@@ -644,4 +648,22 @@ fn a_restored_queue_waits_paused_and_resumes_at_the_saved_frame() {
     let raw = std::fs::read(test_path(1)).unwrap()[44..].to_vec();
     assert_eq!(streams.len(), 1);
     assert!(streams[0].1 == raw[26_460 * 4..]);
+}
+
+#[test]
+fn the_shown_position_never_steps_back_when_the_estimate_is_corrected() {
+    let _fixture = Fixture::start();
+    wav_seconds(0, 44100, 16, 3);
+    DRIVER.lock().unwrap().realtime = true;
+    qy_play(27, 1, 0);
+    let before = pump_until(2000, |s| s.playing > 0 && s.position_ms > 500.0);
+    // A fresh timestamp says a quarter second more is still buffered.
+    DRIVER.lock().unwrap().lag = 11_025;
+    let mut last = before.position_ms;
+    let after = pump_until(2000, |s| {
+        assert!(s.position_ms >= last, "{} after {last}", s.position_ms);
+        last = last.max(s.position_ms);
+        s.position_ms > before.position_ms + 400.0
+    });
+    assert!(after.position_ms > before.position_ms);
 }

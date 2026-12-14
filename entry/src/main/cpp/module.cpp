@@ -277,30 +277,17 @@ napi_value Visual(napi_env env, napi_callback_info)
     std::copy(samples.begin(), samples.end(), static_cast<float *>(data));
     napi_set_named_property(env, out, "pcm", array);
     SetNumber(env, out, "rate", rate);
-    return out;
-}
-
-napi_value Analyze(napi_env env, napi_callback_info info)
-{
-    size_t count = 2;
-    napi_value args[2], storage, out;
-    napi_typedarray_type type;
-    size_t length, offset;
-    void *data;
-    uint32_t rate;
-    if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count != 2 ||
-        napi_get_value_uint32(env, args[1], &rate) != napi_ok ||
-        napi_get_typedarray_info(env, args[0], &type, &length, &data, &storage, &offset) != napi_ok ||
-        data == nullptr || type != napi_float32_array || length != QY_SPECTRUM_WINDOW) {
-        napi_throw_type_error(env, nullptr, "FFT requires a 512-sample Float32Array and sample rate");
-        return nullptr;
-    }
+    // Band levels for the same window, on this thread: a 512-point FFT is far
+    // cheaper than handing the window to a worker.
     std::array<double, 4> bands {};
-    qy_analyze(static_cast<const float *>(data), rate, bands.data());
-    if (napi_create_array_with_length(env, bands.size(), &out) != napi_ok) { return Undefined(env); }
-    for (uint32_t i = 0; i < bands.size(); i++) {
-        napi_value value;
-        if (napi_create_double(env, bands[i], &value) == napi_ok) { napi_set_element(env, out, i, value); }
+    qy_analyze(samples.data(), rate, bands.data());
+    napi_value list;
+    if (napi_create_array_with_length(env, bands.size(), &list) == napi_ok) {
+        for (uint32_t i = 0; i < bands.size(); i++) {
+            napi_value value;
+            if (napi_create_double(env, bands[i], &value) == napi_ok) { napi_set_element(env, list, i, value); }
+        }
+        napi_set_named_property(env, out, "bands", list);
     }
     return out;
 }
@@ -325,7 +312,6 @@ napi_value Init(napi_env env, napi_value exports)
         {"command", nullptr, Command, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"snapshot", nullptr, Snapshot, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"visual", nullptr, Visual, nullptr, nullptr, nullptr, napi_default, nullptr},
-        {"analyze", nullptr, Analyze, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"peakRss", nullptr, PeakRss, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     napi_define_properties(env, exports, sizeof(properties) / sizeof(properties[0]), properties);

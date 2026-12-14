@@ -152,7 +152,7 @@ test('only the matched stream can name the route, including late USB and Bluetoo
   assert.equal(name,'');
 });
 
-test('PCM trace remains visible after FFT failure, then settles on pause and stops in the background', async () => {
+test('PCM trace remains visible without band levels, then settles on pause and stops in the background', async () => {
   const trace = load('Trace',{},'trace');
   const signal = Float32Array.from({length:512}, (_,i) => Math.sin(2*Math.PI*i/107)*0.21);
   assert.ok(trace(new Float32Array(512)).every(n=>n===0));
@@ -164,9 +164,8 @@ test('PCM trace remains visible after FFT failure, then settles on pause and sto
   const heights = [];
   const commands = [];
   const mocks = {
-    taskpool:{Task: class {}, execute: async () => { throw new Error('no FFT'); }},
-    spectrum:()=>{}, trace, setInterval:()=>42,clearInterval:()=>{},
-    native:{command:(_,on)=>commands.push(on),visual:()=>({pcm:signal,rate:44100})},
+    trace, setInterval:()=>42,clearInterval:()=>{},
+    native:{command:(_,on)=>commands.push(on),visual:()=>({pcm:signal,rate:44100,bands:[0,0,0,0]})},
     AppStorage:{setOrCreate(){}}, RenderingContextSettings:class {},
     CanvasRenderingContext2D:class {
       width=320; height=50;
@@ -179,7 +178,7 @@ test('PCM trace remains visible after FFT failure, then settles on pause and sto
   Object.assign(pulse,{ready:true,playing:true,motionAllowed:true,tint:'#FFDD99'});
   pulse.sync();
   assert.equal(commands.at(-1),1);
-  await pulse.sample();
+  pulse.sample();
   assert.equal(pulse.fallback,1);
   for (let i=0;i<8;i++){pulse.lastSample=Date.now();pulse.frame();}
   assert.ok(Math.max(...heights)-Math.min(...heights)>10);
@@ -212,25 +211,34 @@ test('AVSession supports precisely the three player modes, controls and reports 
     setSupportedLoopModes: async v=>modes.push(...v),
     setLaunchAbility:async()=>{}, setMediaCenterControlType:async()=>{}, activate:async()=>{},
     setAVPlaybackState: async v=>pushed.push(v.loopMode),
-    setAVMetadata: async ()=>{}
+    setAVMetadata: async v=>lines.push(v.singleLyricText),
+    enableDesktopLyric: async v=>{ desktop = v; }
   };
-  const avSession = {LoopMode, PlaybackState:{PLAYBACK_STATE_PLAY:1},createAVSession: async()=>session};
+  const lines = [];
+  let desktop = false;
+  const avSession = {LoopMode, PlaybackState:{PLAYBACK_STATE_PLAY:1},createAVSession: async()=>session,
+    isDesktopLyricSupported: async()=>true};
+  const { currentLine, Line } = load('Lyrics', {}, '{currentLine, Line}');
   const wantAgent = {OperationType:{},WantAgentFlags:{}, getWantAgent:async()=>({})};
   const {playback, nextMode, modeName} = load('Playback', {
     store: { init() {}, savePlace() {} }, SavedPlace: class {},
-    avSession, wantAgent, Route: class {}
+    avSession, wantAgent, Route: class {}, currentLine, hilog: {warn() {}, error() {}}
   }, '{playback, nextMode, modeName}');
   playback.context={abilityInfo:{}};
   playback.command=(kind,mode)=>requests.push([kind,mode]);
   await playback.createSession();
+  assert.equal(desktop, true);
   assert.deepEqual(modes,[0,3,1]);
   assert.deepEqual(modes.map(modeName),['顺序播放','随机播放','单曲重复']);
   assert.deepEqual(modes.map(nextMode),[3,1,0]);
   for(const m of [0,3,1,2,4]) callbacks.get('setLoopMode')(m);
   assert.deepEqual(requests,[[5,0],[5,3],[5,1]]);
-  playback.details={title:'local'};
+  playback.details={title:'local', lyrics:[new Line(0,'one'), new Line(500,'two')]};
   for (const mode of modes) playback.publish('1/7',{playing:1,positionMs:13,durationMs:1000,mode});
   assert.deepEqual(pushed,modes);
+  // The current line follows the position, and is pushed when it changes.
+  playback.publish('1/7',{playing:1,positionMs:600,durationMs:1000,mode:1});
+  assert.deepEqual(lines,['one','two']);
 });
 
 test('a failed background task request is retried, not recorded as running', async () => {
@@ -320,15 +328,14 @@ test('particle look emits by band level while playing and stops when paused', as
     .replace(/@Prop @Watch\('[a-zA-Z]+'\) /g,'').replace(/@State /g,'').replace(/@Component(Inactive|Active)/g,'')+'}';
   const js = stripTypeScriptTypes(plain, {mode:'transform'});
   const mocks = {
-    taskpool:{Task: class {}, execute: async () => [0.8, 0.5, 0.3, 0.4]},
-    spectrum:()=>{}, trace, setInterval:()=>42,clearInterval:()=>{},
-    native:{command(){},visual:()=>({pcm:signal,rate:44100})},
+    trace, setInterval:()=>42,clearInterval:()=>{},
+    native:{command(){},visual:()=>({pcm:signal,rate:44100,bands:[0.8,0.5,0.3,0.4]})},
     AppStorage:{setOrCreate(){}}, RenderingContextSettings:class {}, CanvasRenderingContext2D:class {}
   };
   const pulse=Function(...Object.keys(mocks),js+'; return new Pulse()')(...Object.values(mocks));
   Object.assign(pulse,{ready:true,playing:true,motionAllowed:true,tint:'#FFDD99',look:'particles',span:300});
   pulse.sync();
-  await pulse.sample();
+  pulse.sample();
   for (let i=0;i<12;i++){pulse.lastSample=Date.now();pulse.frame();}
   assert.ok(pulse.rates[0] > 0, String(pulse.rates));
   assert.equal(pulse.emitters().length, 3);
