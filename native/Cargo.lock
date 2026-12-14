@@ -86,8 +86,8 @@ dependencies = [
 
 [[package]]
 name = "qy-codec-mp3"
-version = "0.1.0"
-source = "git+https://github.com/qybit-lab/qybit-codecs-lite?rev=55dd0d3b302ffa16f4bdaf2f595a9671889aada7#55dd0d3b302ffa16f4bdaf2f595a9671889aada7"
+version = "0.2.0"
+source = "git+https://github.com/qybit-lab/qybit-codecs-lite?tag=v0.2.0#f8a3b818e54a940062cc091ae77ed9a5cda8cd1b"
 dependencies = [
  "qy-core",
 ]
