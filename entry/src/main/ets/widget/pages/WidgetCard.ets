@@ -1,5 +1,8 @@
 const card = new LocalStorage();
 
+// 2×4: a small cover with the three controls under it on the left; the song
+// and its lyrics on the right. Colours: 霁青 accent on a 青黛 backdrop tinted
+// by the cover.
 @Entry(card)
 @Component
 struct WidgetCard {
@@ -7,12 +10,9 @@ struct WidgetCard {
   @LocalStorageProp('artist') artist: string = '选一首歌开始';
   @LocalStorageProp('playing') @Watch('settle') playing: boolean = false;
   @LocalStorageProp('coverName') coverName: string = '';
-  @LocalStorageProp('accent') accent: string = '#F5C793';
-  @LocalStorageProp('ambient') ambient: string = '#27262C';
+  @LocalStorageProp('ambient') ambient: string = '#13232D';
   @LocalStorageProp('line') line: string = '';
   @LocalStorageProp('next') next: string = '';
-  /** Lyrics instead of the title, switched on the card itself. */
-  @State lyrics: boolean = false;
   /** The play button flips at once; the app's next update settles it. */
   @State flipped: boolean = false;
 
@@ -31,66 +31,47 @@ struct WidgetCard {
   @Builder
   Control(icon: Resource, label: string, method: string) {
     Button({ type: ButtonType.Circle }) {
-      Image(icon).width(18).height(18).fillColor('#F2F0EB')
-    }.width(36).height(36).backgroundColor('#1FFFFFFF').accessibilityText(label)
+      Image(icon).width(15).height(15).fillColor('#D6ECF0')
+    }.width(30).height(30).backgroundColor('#1AD6ECF0').accessibilityText(label)
       .onClick(() => this.call(method))
-  }
-
-  @Builder
-  Words() {
-    if (this.lyrics) {
-      Column({ space: 4 }) {
-        Text(this.line.length > 0 ? this.line : (this.title + '  ·  暂无歌词'))
-          .fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.accent)
-          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-        if (this.next.length > 0) {
-          Text(this.next).fontSize(12).fontColor('#99FFFFFF')
-            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        }
-      }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-    } else {
-      Column({ space: 4 }) {
-        Text(this.title).fontSize(16).fontWeight(FontWeight.Bold).fontColor('#F8F6F1')
-          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(this.artist).fontSize(12).fontColor('#B3FFFFFF')
-          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-      }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-    }
   }
 
   build() {
     Row({ space: 14 }) {
-      Image(this.coverName.length > 0 ? 'memory://' + this.coverName : $r('app.media.app_icon'))
-        .height('100%').aspectRatio(1).borderRadius(16).objectFit(ImageFit.Cover)
-        .shadow({ radius: 12, color: '#66000000', offsetY: 4 })
-      Column() {
-        Row({ space: 8 }) {
-          this.Words()
-          Button({ type: ButtonType.Circle }) {
-            Image($r('app.media.ic_lyrics')).width(16).height(16)
-              .fillColor(this.lyrics ? '#101115' : '#CCFFFFFF')
-          }.width(28).height(28).backgroundColor(this.lyrics ? this.accent : '#1AFFFFFF')
-            .accessibilityText(this.lyrics ? '显示歌名' : '显示歌词')
-            .onClick(() => { this.lyrics = !this.lyrics; })
-        }.width('100%').alignItems(VerticalAlign.Top)
-        Blank()
-        Row() {
+      Column({ space: 8 }) {
+        Image(this.coverName.length > 0 ? 'memory://' + this.coverName : $r('app.media.app_icon'))
+          .width(64).height(64).borderRadius(14).objectFit(ImageFit.Cover)
+          .border({ width: 0.6, color: '#3363BBD0', radius: 14 })
+        Row({ space: 6 }) {
           this.Control($r('app.media.ic_previous'), '上一首', 'previous')
           Button({ type: ButtonType.Circle }) {
             Image(this.shownPlaying() ? $r('app.media.ic_pause') : $r('app.media.ic_play'))
-              .width(20).height(20).fillColor('#101115')
-          }.width(44).height(44).backgroundColor(this.accent)
+              .width(15).height(15).fillColor('#0B1620')
+          }.width(30).height(30).backgroundColor('#63BBD0')
             .accessibilityText(this.shownPlaying() ? '暂停' : '播放')
             .onClick(() => {
               this.flipped = !this.flipped;
               this.call('toggle');
             })
           this.Control($r('app.media.ic_next'), '下一首', 'next')
-        }.width('100%').justifyContent(FlexAlign.SpaceBetween)
-      }.layoutWeight(1).height('100%')
+        }
+      }.width(102).alignItems(HorizontalAlign.Center)
+
+      Column({ space: 6 }) {
+        Text(this.line.length > 0 ? this.title : this.artist)
+          .fontSize(11).fontColor('#A9BEC8').letterSpacing(0.5)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text(this.line.length > 0 ? this.line : this.title)
+          .fontSize(16).fontWeight(FontWeight.Medium).fontColor('#EEF6F8').lineHeight(22)
+          .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (this.next.length > 0) {
+          Text(this.next).fontSize(12).fontColor('#7F96A2')
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+      }.layoutWeight(1).height('100%').alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.Center)
     }
-    .width('100%').height('100%').padding(12)
-    .linearGradient({ angle: 120, colors: [[this.ambient, 0], ['#141518', 1]] })
+    .width('100%').height('100%').padding({ left: 12, right: 14, top: 12, bottom: 12 })
+    .linearGradient({ angle: 125, colors: [[this.ambient, 0], ['#0A141C', 0.75]] })
     .onClick(() => {
       postCardAction(this, { action: 'router', abilityName: 'EntryAbility' });
     })

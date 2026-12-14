@@ -12,8 +12,8 @@ export class CardState {
   /** Cover image file name in the files directory, or ''. */
   cover: string = '';
   /** Colours taken from the cover. */
-  accent: string = '#F5C793';
-  ambient: string = '#27262C';
+  accent: string = '#63BBD0';
+  ambient: string = '#13232D';
   /** The lyric line being sung and the next one, '' without lyrics. */
   line: string = '';
   next: string = '';
