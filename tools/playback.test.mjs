@@ -12,6 +12,8 @@ function load(name, symbols, result) {
   return Function(...Object.keys(symbols), js + '\nreturn ' + result)(...Object.values(symbols));
 }
 
+const lyricsModule = load('Lyrics', {}, '{currentLine, Line}');
+
 test('new track, format and natural boundaries arrive without a tick interval or cover', async () => {
   let state = { generation: 0, track: 0, outputRate: 0, running: 0 };
   let changed;
@@ -28,10 +30,11 @@ test('new track, format and natural boundaries arrive without a tick interval or
     clearResolver() {}
   };
   class TrackDetails {
-    constructor(track) { this.title = track.title; }
+    constructor(track) { this.title = track.title; this.lyrics = []; }
   }
   const pending = [];
   const { playback, Command } = load('Playback', {
+    currentLine: lyricsModule.currentLine,
     store: { init() {}, savePlace() {} }, SavedPlace: class {}, widget: { init() {}, show() {} },
     Route: class { start() {} update() {} stop() {} },
     native, TrackDetails, setInterval: () => -1, clearInterval: () => {},
@@ -54,9 +57,9 @@ test('new track, format and natural boundaries arrive without a tick interval or
   playback.command(Command.Previous);
   assert.deepEqual(output.at(-1), ['A', 0]);
   // Same generation, same index as the first click. Only request 2 is current.
-  pending[2]({ title: 'current A' });
-  pending[0]({ title: 'stale A' });
-  pending[1]({ title: 'stale B' });
+  pending[2]({ title: 'current A', lyrics: [] });
+  pending[0]({ title: 'stale A', lyrics: [] });
+  pending[1]({ title: 'stale B', lyrics: [] });
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(output.at(-1), ['current A', 0]);
   assert.ok(output.every(([name]) => !name?.startsWith('stale')));
@@ -65,7 +68,7 @@ test('new track, format and natural boundaries arrive without a tick interval or
   changed();
   assert.deepEqual(output.at(-1), ['B', 192000]);
   state.track = 0;
-  pending[3]({title: 'late B'});
+  pending[3]({title: 'late B', lyrics: []});
   await new Promise(resolve => setImmediate(resolve));
   assert.ok(output.every(([name]) => name !== 'late B'));
   changed();
@@ -95,6 +98,7 @@ test('one-tap lyric alignment uses live track time and preserves the original LR
   const { parseLrc, currentLine, linePosition } = load('Lyrics', {}, '{parseLrc,currentLine,linePosition}');
   const state = { generation: 2, track: 3, outputRate: 96000, positionMs: 2350.4 };
   const { playback, streamEffectLabel } = load('Playback', {
+    currentLine: lyricsModule.currentLine,
     store: { init() {}, savePlace() {} }, SavedPlace: class {}, widget: { init() {}, show() {} },
     Route: class {}, native: { snapshot: () => state }
   }, '{playback,streamEffectLabel}');
@@ -159,7 +163,7 @@ test('PCM trace remains visible without band levels, then settles on pause and s
   const src = readFileSync(new URL('../entry/src/main/ets/pages/Pulse.ets',import.meta.url),'utf8');
   const plain = src.slice(src.indexOf('export struct'),src.indexOf('  build()'))
     .replace('export struct Pulse', 'class Pulse')
-    .replace(/@Prop @Watch\('[a-zA-Z]+'\) /g,'').replace(/@State /g,'').replace(/@Component(Inactive|Active)/g,'')+'}';
+    .replace(/@Prop @Watch\('[a-zA-Z]+'\) /g,'').replace(/@State /g,'').replace(/@Prop /g,'').replace(/@Component(Inactive|Active)/g,'')+'}';
   const js = stripTypeScriptTypes(plain, {mode:'transform'});
   const heights = [];
   const commands = [];
@@ -221,8 +225,9 @@ test('AVSession supports precisely the three player modes, controls and reports 
   const { currentLine, Line } = load('Lyrics', {}, '{currentLine, Line}');
   const wantAgent = {OperationType:{},WantAgentFlags:{}, getWantAgent:async()=>({})};
   const {playback, nextMode, modeName} = load('Playback', {
+    currentLine: lyricsModule.currentLine,
     store: { init() {}, savePlace() {} }, SavedPlace: class {}, widget: { init() {}, show() {} },
-    avSession, wantAgent, Route: class {}, currentLine, hilog: {warn() {}, error() {}}
+    avSession, wantAgent, Route: class {}, hilog: {warn() {}, error() {}}
   }, '{playback, nextMode, modeName}');
   playback.context={abilityInfo:{}};
   playback.command=(kind,mode)=>requests.push([kind,mode]);
@@ -252,6 +257,7 @@ test('a failed background task request is retried, not recorded as running', asy
   };
   const state = {generation: 1, track: 0, running: 1, playIntent: 1, focusLost: 0, streamId: 0};
   const {playback} = load('Playback', {
+    currentLine: lyricsModule.currentLine,
     store: { init() {}, savePlace() {} }, SavedPlace: class {}, widget: { init() {}, show() {} },
     backgroundTaskManager, Route: class { update() {} }, Date: {now: () => now},
     native: {snapshot: () => state}, hilog: {error() {}, warn() {}}
@@ -303,6 +309,7 @@ test('NearLink and hearing aids are declared so the route is not reported as an 
 
 test('a playback problem becomes one plain prompt naming the track', () => {
   const { playback, problemText, directLabel } = load('Playback', {
+    currentLine: lyricsModule.currentLine,
     store: { init() {}, savePlace() {} }, SavedPlace: class {}, widget: { init() {}, show() {} },
     Route: class {}, native: {}
   }, '{playback, problemText, directLabel}');
@@ -325,7 +332,7 @@ test('particle look emits by band level while playing and stops when paused', as
   const src = readFileSync(new URL('../entry/src/main/ets/pages/Pulse.ets',import.meta.url),'utf8');
   const plain = src.slice(src.indexOf('export struct'),src.indexOf('  build()'))
     .replace('export struct Pulse', 'class Pulse')
-    .replace(/@Prop @Watch\('[a-zA-Z]+'\) /g,'').replace(/@State /g,'').replace(/@Component(Inactive|Active)/g,'')+'}';
+    .replace(/@Prop @Watch\('[a-zA-Z]+'\) /g,'').replace(/@State /g,'').replace(/@Prop /g,'').replace(/@Component(Inactive|Active)/g,'')+'}';
   const js = stripTypeScriptTypes(plain, {mode:'transform'});
   const mocks = {
     trace, setInterval:()=>42,clearInterval:()=>{},
@@ -361,9 +368,10 @@ test('a restored queue starts paused at the saved place, and pausing saves the p
   };
   class SavedPlace {}
   const { playback, Command } = load('Playback', {
+    currentLine: lyricsModule.currentLine,
     store: { init() {}, savePlace: place => saved.push(place) }, SavedPlace, widget: { init() {}, show() {} },
     Route: class { start() {} update() {} stop() {} }, native,
-    TrackDetails: class { constructor(t) { this.title = t.title; } },
+    TrackDetails: class { constructor(t) { this.title = t.title; this.lyrics = []; } },
     setInterval: () => -1, clearInterval: () => {}, readDetails: () => new Promise(() => {})
   }, '{playback, Command}');
   playback.init({});
@@ -406,9 +414,10 @@ test('a card button before any playback restores the last queue, then plays', as
     loadPlace: async () => ({ uri: 'b', positionMs: 4000, rate: 44100, mode: 0 })
   };
   const { playback, Command } = load('Playback', {
+    currentLine: lyricsModule.currentLine,
     store, SavedPlace: class {}, widget: { init() {}, show() {} },
     Route: class { start() {} update() {} stop() {} }, native,
-    TrackDetails: class { constructor(t) { this.title = t.title; } },
+    TrackDetails: class { constructor(t) { this.title = t.title; this.lyrics = []; } },
     setInterval: () => -1, clearInterval: () => {}, readDetails: () => new Promise(() => {}),
     hilog: { warn() {}, error() {} }, avSession: { createAVSession: async () => { throw new Error('none'); } },
     wantAgent: { OperationType: {}, WantAgentFlags: {}, getWantAgent: async () => ({}) }
@@ -469,4 +478,34 @@ test('card files: ids are kept once, a bad cover name is refused, the cover goes
   assert.equal(binding.data.data.coverName, 'card-cover-1.jpg');
   assert.equal(binding.data.data.formImages['card-cover-1.jpg'], binding.fd);
   assert.equal(binding.data.data.playing, true);
+});
+
+test('the card gets the sung line, and a destroyed window saves the place and stops', () => {
+  const { Line } = lyricsModule;
+  let state = { generation: 1, track: 0, running: 1, playIntent: 1, playing: 1, positionMs: 1200,
+    sourceRate: 44100, mode: 0, streamId: 0, focusLost: 0 };
+  const calls = [], saved = [], shown = [];
+  const native = {
+    setResolver() {}, clearResolver() {}, snapshot: () => ({ ...state }),
+    play: (generation) => { state.generation = generation; },
+    command: kind => { calls.push(kind); if (kind === 6) { state.running = 0; } }
+  };
+  const details = { title: 'A', artist: 'X', lyrics: [new Line(0, 'one'), new Line(1000, 'two'), new Line(2000, 'three')] };
+  const { playback, Command } = load('Playback', {
+    currentLine: lyricsModule.currentLine,
+    store: { init() {}, savePlace: p => saved.push(p) }, SavedPlace: class {},
+    widget: { init() {}, show: (d, playing, line, next) => shown.push([d.title, playing, line, next]) },
+    Route: class { start() {} update() {} stop() {} }, native,
+    TrackDetails: class { constructor() { return details; } },
+    setInterval: () => -1, clearInterval: () => {}, readDetails: () => new Promise(() => {}),
+    hilog: { warn() {}, error() {} },
+    backgroundTaskManager: { BackgroundMode: {}, startBackgroundRunning: async () => {}, stopBackgroundRunning: async () => {} }
+  }, '{playback, Command}');
+  playback.init({ filesDir: '/d' });
+  const tracks = [{ title: 'A', uri: 'a', lyricOffsetMs: 0 }];
+  playback.play({ tracks }, tracks[0]);
+  assert.deepEqual(shown.at(-1), ['A', true, 'two', 'three']);
+  playback.stopForExit();
+  assert.equal(saved.at(-1).positionMs, 1200);
+  assert.equal(calls.at(-1), Command.Stop);
 });

@@ -5,6 +5,7 @@ import { avSession } from '@kit.AVSessionKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { BusinessError } from '@kit.BasicServicesKit';
 import * as native from 'libqy.so';
 import { NativeStatus } from 'libqy.so';
 import { Library, readDetails, Track, TrackDetails } from './Library';
@@ -84,6 +85,12 @@ export function streamEffectLabel(mode: number): string {
   return '流音效未确认';
 }
 
+function describe(error: Object): string {
+  const code = (error as BusinessError).code;
+  const message = (error as Error).message ?? '';
+  return code !== undefined ? String(code) + ' ' + message : message;
+}
+
 class Playback {
   private route: Route = new Route();
   private context?: common.UIAbilityContext;
@@ -109,6 +116,9 @@ class Playback {
   private placeKey: string = '';
   private lyricShown: string = '';
   private restored?: Promise<RestoredLibrary | undefined>;
+  /** What happened to the system media session, for the diagnostics export. */
+  private sessionLog: string = '';
+  private sessionErrors: number = 0;
 
   /** Idempotent: a card button can start the app in the background before its window. */
   init(context: common.UIAbilityContext): void {
@@ -190,8 +200,8 @@ class Playback {
       await session.setLaunchAbility(this.launch);
       await session.setSupportedLoopModes([avSession.LoopMode.LOOP_MODE_SEQUENCE,
         avSession.LoopMode.LOOP_MODE_SHUFFLE, avSession.LoopMode.LOOP_MODE_SINGLE]);
-      await session.setMediaCenterControlType(['playPrevious', 'playNext']);
       await session.activate();
+      this.sessionLog = '已激活';
       try {
         // System desktop lyrics (API 23): the system draws the lines from the
         // metadata above; the user turns them on in the system controls.
@@ -212,7 +222,8 @@ class Playback {
       } catch (_) {
         hilog.warn(DOMAIN, TAG, 'AVSession cleanup failed');
       }
-      throw new Error('AVSession 初始化失败 ' + (error as Error).message);
+      this.sessionLog = '创建失败 ' + describe(error);
+      throw new Error('AVSession 初始化失败 ' + describe(error));
     }
   }
 
@@ -256,7 +267,7 @@ class Playback {
     try {
       await this.prepareSession();
     } catch (_) {
-      this.systemMessage = '系统播控初始化失败';
+      this.systemMessage = '系统播控初始化失败 ' + this.sessionLog;
       hilog.error(DOMAIN, TAG, 'AVSession initialization failed');
     }
     if (generation !== this.epoch || this.context === undefined) {
@@ -353,7 +364,7 @@ class Playback {
         this.publishedKey = '';
         this.tick();
       }).catch(() => {
-        this.systemMessage = '系统播控初始化失败';
+        this.systemMessage = '系统播控初始化失败 ' + this.sessionLog;
         hilog.error(DOMAIN, TAG, 'AVSession initialization failed');
       });
     }
@@ -418,7 +429,8 @@ class Playback {
       this.publish(key, state);
       const shown = this.details;
       if (shown !== undefined) {
-        widget.show(shown.title, shown.artist || shown.album, state.playIntent > 0, shown.cover);
+        const lyric = this.lyricAt(state, shown);
+        widget.show(shown, state.playIntent > 0, lyric[0], lyric[1]);
       }
       if (state.playIntent > 0) {
         this.rememberPlace(state, false);
@@ -430,6 +442,28 @@ class Playback {
       this.updateTask();
     }
     this.listener?.(state, this.details);
+  }
+
+  /** The line being sung and the next one ('' without lyrics). */
+  private lyricAt(state: NativeStatus, details: TrackDetails): string[] {
+    const lines = details.lyrics;
+    const index = currentLine(lines, state.positionMs, this.track(state)?.lyricOffsetMs ?? 0);
+    return [index >= 0 ? lines[index].text : '', index + 1 < lines.length ? lines[index + 1].text : ''];
+  }
+
+  private sessionFailed(what: string, error: BusinessError): void {
+    this.sessionErrors++;
+    this.sessionLog = what + '推送失败 ' + describe(error);
+    hilog.warn(DOMAIN, TAG, 'AVSession update failed');
+  }
+
+  /** The window was destroyed (the app was swiped away): keep the place, stop playing. */
+  stopForExit(): void {
+    if (this.context === undefined) {
+      return;
+    }
+    this.rememberPlace(native.snapshot(), true);
+    this.command(Command.Stop);
   }
 
   private async loadMetadata(key: string, track: Track, revision: number): Promise<void> {
@@ -463,8 +497,7 @@ class Playback {
     const loopMode = systemMode(state.mode);
     // The line being sung, for system surfaces that show one line (lock screen,
     // live views); `lyric` carries the whole LRC for those that sync it themselves.
-    const index = currentLine(details.lyrics, elapsedTime, this.track(state)?.lyricOffsetMs ?? 0);
-    const line = index >= 0 ? details.lyrics[index].text : '';
+    const line = this.lyricAt(state, details)[0];
     // Push position on seeks, state changes, and once per second during playback.
     const stamp = key + '/' + activity + '/' + loopMode + '/' + Math.floor(elapsedTime / 1000);
     if (this.publishedKey === stamp && line === this.lyricShown) {
@@ -484,14 +517,14 @@ class Playback {
         lyric: details.lyricText || undefined,
         singleLyricText: line || undefined
       };
-      session.setAVMetadata(metadata).catch(() => hilog.warn(DOMAIN, TAG, 'AVSession metadata update failed'));
+      session.setAVMetadata(metadata).catch((error: BusinessError) => this.sessionFailed('元数据', error));
     }
     if (previous === stamp) {
       return;
     }
     session.setAVPlaybackState({
       state: activity, position: { elapsedTime: elapsedTime, updateTime: updateTime }, loopMode: loopMode, speed: 1
-    }).catch(() => hilog.warn(DOMAIN, TAG, 'AVSession playback update failed'));
+    }).catch((error: BusinessError) => this.sessionFailed('播放状态', error));
   }
 
   private async updateTask(): Promise<void> {
@@ -520,6 +553,31 @@ class Playback {
     }
   }
 
+  /** What the system holds for our media session, read back through its controller. */
+  private async sessionReport(): Promise<string> {
+    const session = this.session;
+    let text = '系统播控 ' + (session === undefined ? '未创建' : '已创建') +
+      (this.sessionLog ? ' · ' + this.sessionLog : '') + ' · 推送失败 ' + this.sessionErrors;
+    if (session === undefined) {
+      return text;
+    }
+    try {
+      const controller = await session.getController();
+      try {
+        const active = await controller.isActive();
+        const playback = await controller.getAVPlaybackState();
+        const metadata = await controller.getAVMetadata();
+        text += ' · 系统读回：激活 ' + (active ? '是' : '否') + ' · 状态 ' + playback.state +
+          ' · 标题 ' + (metadata.title ?? '无');
+      } finally {
+        await controller.destroy();
+      }
+    } catch (error) {
+      text += ' · 读回失败 ' + describe(error);
+    }
+    return text;
+  }
+
   async exportDiagnostics(context: common.UIAbilityContext): Promise<boolean> {
     const state = native.snapshot();
     const options = new picker.DocumentSaveOptions();
@@ -546,6 +604,8 @@ class Playback {
       '播放设备类型 ' + (AppStorage.get<string>('qyRoute') || '未报告'),
       '最终硬件参数 未确认',
       '封面律动 ' + (AppStorage.get<string>('qyPulseReport') || '尚未采集'),
+      '桌面卡片 ' + widget.report(),
+      await this.sessionReport(),
       '队列帧数 ' + state.queued + ' · 本次播放最低余量 ' + (state.queueLowMs >= 0 ? state.queueLowMs + ' ms' : '未测得'),
       '软件欠载 ' + state.underruns + ' · 系统音频服务欠载 ' + state.systemUnderruns,
       '进程 RSS 峰值 KiB ' + native.peakRss(),
