@@ -43,15 +43,6 @@ function systemMode(mode: number): avSession.LoopMode {
   return avSession.LoopMode.LOOP_MODE_SEQUENCE;
 }
 
-export function integrityLabel(result: number): string {
-  if (result === 1) { return '文件未提供 MD5'; }
-  if (result === 2) { return '整曲校验中'; }
-  if (result === 3) { return 'PCM 与文件 MD5 一致'; }
-  if (result === 4) { return 'PCM 与文件 MD5 不一致'; }
-  if (result === 5) { return '已跳转，未校验整曲'; }
-  return '—';
-}
-
 const DOMAIN: number = 0x0230;
 const TAG: string = 'QyBit';
 
@@ -372,7 +363,6 @@ class Playback {
       'Rust 状态 ' + (state.loaded > 0 ? '已加载' : '未初始化'),
       '播放模式 ' + modeName(state.mode) + ' · 序号 ' + (state.track + 1) + '/' + this.queue(state).length,
       '本次队列跳过 ' + state.skipped + ' · 本进程尾帧等待回退 ' + state.estimatedDrains,
-      '整曲解码校验 ' + integrityLabel(state.integrity),
       'MP3 结尾比声明短 ' + state.mp3Shortfall + ' 样本 · 尾部数据 ' + (state.mp3Trailing ? '有，未读取' : '无'),
       '文件头 ' + state.fileRate + ' Hz / ' + state.fileBits + ' bit',
       '解码 PCM ' + state.sourceRate + ' Hz / ' + state.sourceBits + ' bit',

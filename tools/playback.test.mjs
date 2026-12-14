@@ -214,9 +214,9 @@ test('AVSession supports precisely the three player modes, controls and reports 
   };
   const avSession = {LoopMode, PlaybackState:{PLAYBACK_STATE_PLAY:1},createAVSession: async()=>session};
   const wantAgent = {OperationType:{},WantAgentFlags:{}, getWantAgent:async()=>({})};
-  const {playback, nextMode, modeName, integrityLabel} = load('Playback', {
+  const {playback, nextMode, modeName} = load('Playback', {
     avSession, wantAgent, Route: class {}
-  }, '{playback, nextMode, modeName, integrityLabel}');
+  }, '{playback, nextMode, modeName}');
   playback.context={abilityInfo:{}};
   playback.command=(kind,mode)=>requests.push([kind,mode]);
   await playback.createSession();
@@ -228,9 +228,6 @@ test('AVSession supports precisely the three player modes, controls and reports 
   playback.details={title:'local'};
   for (const mode of modes) playback.publish('1/7',{playing:1,positionMs:13,durationMs:1000,mode});
   assert.deepEqual(pushed,modes);
-  assert.equal(integrityLabel(3),'PCM 与文件 MD5 一致');
-  assert.equal(integrityLabel(4),'PCM 与文件 MD5 不一致');
-  assert.equal(integrityLabel(5),'已跳转，未校验整曲');
 });
 
 test('a failed background task request is retried, not recorded as running', async () => {

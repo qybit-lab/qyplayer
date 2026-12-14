@@ -14,7 +14,7 @@
 #include <unistd.h>
 
 struct QySnapshot {
-    uint32_t generation, track, loaded, running, playing, playIntent, focusLost, mode, estimatedDrains, skipped, integrity;
+    uint32_t generation, track, loaded, running, playing, playIntent, focusLost, mode, estimatedDrains, skipped;
     uint32_t sourceRate, sourceBits, sourceChannels, sourceFloat, lossy;
     uint32_t outputRate, outputBits, outputFloat;
     uint32_t fileRate, fileBits, fileChannels, readRate, readChannels, readSample, streamId, streamEffect;
@@ -22,8 +22,8 @@ struct QySnapshot {
 };
 
 // Mirrors `Snapshot` and `WINDOW` in native/src/ffi.rs, which asserts the same numbers.
-static_assert(sizeof(QySnapshot) == 168, "QySnapshot must match the Rust Snapshot layout");
-static_assert(offsetof(QySnapshot, fileBytes) == 112, "QySnapshot must match the Rust Snapshot layout");
+static_assert(sizeof(QySnapshot) == 160, "QySnapshot must match the Rust Snapshot layout");
+static_assert(offsetof(QySnapshot, fileBytes) == 104, "QySnapshot must match the Rust Snapshot layout");
 static_assert(QY_SPECTRUM_WINDOW == 512, "the visual window must match the Rust WINDOW");
 
 extern "C" {
@@ -215,7 +215,6 @@ napi_value Snapshot(napi_env env, napi_callback_info)
     SetNumber(env, out, "mode", snap.mode);
     SetNumber(env, out, "estimatedDrains", snap.estimatedDrains);
     SetNumber(env, out, "skipped", snap.skipped);
-    SetNumber(env, out, "integrity", snap.integrity);
     SetNumber(env, out, "sourceRate", snap.sourceRate);
     SetNumber(env, out, "sourceBits", snap.sourceBits);
     SetNumber(env, out, "sourceChannels", snap.sourceChannels);

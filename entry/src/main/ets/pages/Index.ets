@@ -4,7 +4,7 @@ import { image } from '@kit.ImageKit';
 import { NativeStatus } from 'libqy.so';
 import { chooseFiles, chooseFolder, Library, Track, TrackDetails } from '../model/Library';
 import { Line, currentLine, linePosition } from '../model/Lyrics';
-import { Command, playback, streamEffectLabel, PlayMode, modeName, nextMode, integrityLabel } from '../model/Playback';
+import { Command, playback, streamEffectLabel, PlayMode, modeName, nextMode } from '../model/Playback';
 import { routeBadge, pcmBadge } from '../model/Route';
 import { Pulse } from './Pulse';
 
@@ -729,14 +729,6 @@ struct Index {
         }.width('100%').padding({ top: 8, bottom: 8 })
         this.LinkStep(1)
         this.LinkStep(2)
-        // Only a mismatch is worth showing: a match arrives just before the
-        // track ends, and "checking" would otherwise show almost all the time.
-        if (this.status?.integrity === 4) {
-          Row({ space: 7 }) {
-            Text('FLAC').fontSize(10).fontFamily('monospace').fontColor(DIM)
-            Text(integrityLabel(this.status?.integrity ?? 0)).fontSize(12).layoutWeight(1).fontColor('#FFAB89')
-          }.width('100%').padding({ left: 41, bottom: 5 })
-        }
         if (this.status?.mp3Shortfall) {
           Row({ space: 7 }) {
             Text('MP3').fontSize(10).fontFamily('monospace').fontColor(DIM)
@@ -969,9 +961,6 @@ struct Index {
           this.paneWidth = Number(area.width);
           this.paneHeight = Number(area.height);
         })
-      if (this.status?.integrity === 4) {
-        Text('FLAC 校验不一致，请检查音源文件').fontColor('#FFB19A').fontSize(13).width('100%').margin({ bottom: 8 })
-      }
       if (this.status?.error || this.status?.focusLost) {
         Text(this.status?.error || '音频焦点暂时不可用').fontColor('#FFB19A').fontSize(13)
           .maxLines(2).width('100%').margin({ bottom: 8 })

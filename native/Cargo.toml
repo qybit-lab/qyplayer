@@ -18,7 +18,6 @@ qy-pcm-format = { git = "https://github.com/qybit-lab/qybit", tag = "v0.2.0", fe
 qy-player = { git = "https://github.com/qybit-lab/qybit", tag = "v0.2.0" }
 # Same qybit tag as qy-codec-mp3 uses, so both resolve to one qy-core.
 qy-codec-mp3 = { git = "https://github.com/qybit-lab/qybit-codecs-lite", tag = "v0.2.0" }
-md-5 = { version = "=0.10.6", default-features = false }
 
 [profile.release]
 panic = "abort"

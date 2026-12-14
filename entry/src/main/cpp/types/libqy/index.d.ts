@@ -9,7 +9,6 @@ export interface NativeStatus {
   mode: number;
   estimatedDrains: number;
   skipped: number;
-  integrity: number;
   sourceRate: number;
   sourceBits: number;
   sourceChannels: number;

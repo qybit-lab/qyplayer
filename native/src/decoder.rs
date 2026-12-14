@@ -14,9 +14,7 @@ use std::{
 };
 
 mod facts;
-use facts::Integrity;
 pub(crate) use facts::TrackFacts;
-use md5::{Digest, Md5};
 mod mp3;
 
 #[derive(Default, PartialEq)]
@@ -42,8 +40,6 @@ pub(crate) struct FormatsDecoder {
     visual: Option<Arc<Visual>>,
     tracks: Option<Arc<DecodedTracks>>,
     published_duration: bool,
-    digest: Option<Md5>,
-    partial: bool,
     visual_pcm: Stereo,
     visual_fill: usize,
     frame: u64,
@@ -63,8 +59,6 @@ impl FormatsDecoder {
                 visual: None,
                 tracks: None,
                 published_duration: false,
-                digest: None,
-                partial: false,
                 visual_pcm: [[0; 2]; WINDOW],
                 visual_fill: 0,
                 frame: 0,
@@ -120,27 +114,7 @@ impl FormatsDecoder {
         {
             let facts = all.entry(track).or_default();
             facts.frames = self.declared_frames().unwrap_or(0);
-            if facts.reference.is_some() && self.codec == Codec::Builtin {
-                if self.partial || self.frame != 0 {
-                    facts.integrity = Integrity::Partial;
-                } else {
-                    self.digest = Some(Md5::default());
-                }
-            }
             self.published_duration = true;
-        }
-        // Hash only the exact prefix released by the producer. A short push
-        // leaves the suffix in decoder.pcm() for the next queue refill.
-        if let Some(hash) = &mut self.digest {
-            let width = usize::from(format.bits().div_ceil(8));
-            let words = frames * format.words_per_frame();
-            let mut scratch = [0u8; 1024];
-            for chunk in self.builtin.pcm()[..words].chunks(256) {
-                for (sample, out) in chunk.iter().zip(scratch.chunks_exact_mut(width)) {
-                    out.copy_from_slice(&sample.to_le_bytes()[..width]);
-                }
-                hash.update(&scratch[..chunk.len() * width]);
-            }
         }
         let Some(visual) = &self.visual else { return };
         let rate = format.sample_rate();
@@ -193,8 +167,6 @@ impl Decoder for FormatsDecoder {
         self.tag_offset = 0;
         self.tag_jump = None;
         self.published_duration = false;
-        self.digest = None;
-        self.partial = false;
         self.visual_fill = 0;
         self.frame = 0;
         self.next_window = 0;
@@ -239,20 +211,6 @@ impl Decoder for FormatsDecoder {
         if progress.status == Status::End && self.codec == Codec::Mp3 {
             self.record_mp3_repairs();
         }
-        if progress.status == Status::End
-            && let Some(digest) = self.digest.take()
-            && let Some(tracks) = &self.tracks
-            && let Ok(mut all) = tracks.facts.lock()
-            && let Some(facts) = all.get_mut(&tracks.current.load(Relaxed))
-        {
-            facts.integrity = if self.partial {
-                Integrity::Partial
-            } else if Some(<[u8; 16]>::from(digest.finalize())) == facts.reference {
-                Integrity::Match
-            } else {
-                Integrity::Mismatch
-            };
-        }
         Ok(progress)
     }
 
@@ -268,7 +226,6 @@ impl Decoder for FormatsDecoder {
         self.selected_mut().release(frames);
     }
     fn seek(&mut self, frame: u64) -> Result<u64, SeekError> {
-        self.partial |= frame > 0;
         let offset = self.selected_mut().seek(frame)?;
         self.visual_fill = 0;
         self.frame = frame;

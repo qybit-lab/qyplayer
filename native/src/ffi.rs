@@ -42,7 +42,6 @@ struct Snapshot {
     mode: u32,
     estimated_drains: u32,
     skipped: u32,
-    integrity: u32,
     source_rate: u32,
     source_bits: u32,
     source_channels: u32,
@@ -71,8 +70,8 @@ struct Snapshot {
 // `QySnapshot` in module.cpp mirrors this layout field by field, and the
 // visual window is `QY_SPECTRUM_WINDOW` there. Both sides assert the same
 // numbers, so a field added on one side only fails to compile.
-const _: () = assert!(std::mem::size_of::<Snapshot>() == 168);
-const _: () = assert!(std::mem::offset_of!(Snapshot, file_bytes) == 112);
+const _: () = assert!(std::mem::size_of::<Snapshot>() == 160);
+const _: () = assert!(std::mem::offset_of!(Snapshot, file_bytes) == 104);
 const _: () = assert!(WINDOW == 512);
 
 #[unsafe(no_mangle)]
@@ -145,7 +144,6 @@ extern "C" fn qy_snapshot(
             if let Ok(facts) = player.shared.decoding.facts.lock()
                 && let Some(file) = facts.get(&state.track)
             {
-                out.integrity = file.integrity as u32;
                 out.file_rate = file.rate;
                 out.file_bits = file.bits;
                 out.file_channels = file.channels;

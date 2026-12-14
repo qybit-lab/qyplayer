@@ -368,17 +368,13 @@ fn flac_mp3_flac_auto_advance_reopens_for_encoding_and_rate() {
     }
     qy_play(12, 3, 0);
     pump_until(1800, |s| {
-        s.playing > 0 && s.track == 0 && s.output_bits == 16 && s.integrity == 3
+        s.playing > 0 && s.track == 0 && s.output_bits == 16
     });
     pump_until(1800, |s| {
         s.playing > 0 && s.track == 1 && s.lossy == 1 && s.output_float == 1
     });
     pump_until(1800, |s| {
-        s.playing > 0
-            && s.track == 2
-            && s.source_rate == 96000
-            && s.read_rate == 96000
-            && s.integrity == 3
+        s.playing > 0 && s.track == 2 && s.source_rate == 96000 && s.read_rate == 96000
     });
     let end = pump_until(1800, |s| s.running == 0);
     assert_eq!((end.skipped, end.underruns), (0, 0.0));
@@ -417,7 +413,7 @@ fn switching_mode_while_paused_preserves_the_selected_song_and_its_position() {
 }
 
 #[test]
-fn seeking_does_not_label_partial_flac_as_verified() {
+fn seeking_inside_flac_continues_from_the_target() {
     let _fixture = Fixture::start();
     wav(0, 44100, 16);
     let input = test_path(0);
@@ -434,11 +430,11 @@ fn seeking_does_not_label_partial_flac_as_verified() {
     );
     std::fs::rename(target, input).unwrap();
     qy_play(18, 1, 0);
-    pump_until(1500, |s| s.integrity == 3 && s.playing > 0);
+    pump_until(1500, |s| s.playing > 0);
     qy_command(4, 500);
-    pump_until(1500, |s| s.integrity == 5 && s.position_ms >= 495.);
+    pump_until(1500, |s| s.playing > 0 && s.position_ms >= 495.);
     let end = pump_until(1400, |s| s.running == 0);
-    assert_eq!(end.integrity, 5);
+    assert_eq!((end.skipped, end.underruns), (0, 0.0));
 }
 
 #[test]
