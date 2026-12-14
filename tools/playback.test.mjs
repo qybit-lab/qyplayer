@@ -288,3 +288,20 @@ test('NearLink and hearing aids are declared so the route is not reported as an 
   assert.equal(name, '星闪音频');
   route.stop();
 });
+
+test('a playback problem becomes one plain prompt naming the track', () => {
+  const { playback, problemText, directLabel } = load('Playback', {
+    Route: class {}, native: {}
+  }, '{playback, problemText, directLabel}');
+  playback.queues.set(3, [{title: '第一首'}, {title: '坏文件'}]);
+  const status = {generation: 3, noticeSeq: 0, noticeTrack: 1, noticeKind: 3, noticeValue: 0};
+  assert.equal(playback.takeNotice(status), undefined);
+  status.noticeSeq = 1;
+  assert.equal(playback.takeNotice(status), '无法播放《坏文件》：文件已损坏');
+  assert.equal(playback.takeNotice(status), undefined);
+  Object.assign(status, {noticeSeq: 2, noticeTrack: 0, noticeKind: 6, noticeValue: 192000});
+  assert.equal(playback.takeNotice(status), '无法播放《第一首》：当前输出设备不支持 192 kHz，无法按原规格播放');
+  assert.match(problemText(1, 0), /重新选择音乐目录/);
+  assert.equal(problemText(99, 0), '无法播放');
+  assert.deepEqual([0, 1, 2].map(directLabel), ['未知', '不支持（经系统混音）', '支持（系统可绕过混音）']);
+});

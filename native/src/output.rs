@@ -16,7 +16,7 @@ use qy_player::render::{
 };
 use qy_player::report::{AppliedParams, AttemptRecord, Negotiation, OpenFailure, Submission};
 
-use crate::{format::candidates, player::Shared};
+use crate::{decoder::Problem, format::candidates, player::Shared};
 
 unsafe extern "C" {
     fn qy_oh_open(
@@ -35,6 +35,7 @@ unsafe extern "C" {
     fn qy_oh_pause(renderer: *mut c_void) -> i32;
     fn qy_oh_position(renderer: *mut c_void) -> i64;
     fn qy_oh_presented(renderer: *mut c_void, rate: i32) -> i64;
+    fn qy_oh_direct_supported(rate: i32, channels: i32, sample: i32) -> i32;
     fn qy_oh_tail_wait_ms(renderer: *mut c_void, rate: i32) -> i32;
     fn qy_oh_close(renderer: *mut c_void) -> i32;
 }
@@ -46,6 +47,9 @@ pub(crate) struct Readback {
     pub sample: u32,
     pub stream_id: u32,
     pub stream_effect: u32,
+    /// Whether the system can play this format to the current device without
+    /// its mixer (OHAudio direct playback): 2 yes, 1 no, 0 unknown.
+    pub direct: u32,
 }
 
 pub(crate) struct Output(pub Arc<Shared>);
@@ -167,6 +171,13 @@ impl Backend for Output {
                 if result == 0 {
                     // Stream effect mode is independent of system mixing and device DSP.
                     let stream_effect = unsafe { qy_oh_disable_effects(renderer.as_ptr()) };
+                    let direct = match unsafe {
+                        qy_oh_direct_supported(requested_rate, requested_channels, requested_sample)
+                    } {
+                        1 => 2,
+                        0 => 1,
+                        _ => 0,
+                    };
                     // Keep the successful OHAudio getter values separate from the request.
                     if let Ok(mut current) = self.0.readback.lock() {
                         *current = Some(Readback {
@@ -175,6 +186,7 @@ impl Backend for Output {
                             sample: sample as u32,
                             stream_id,
                             stream_effect,
+                            direct,
                         });
                     }
                     self.0.backlog.store(0, Relaxed);
@@ -207,6 +219,14 @@ impl Backend for Output {
                     .join(", ")
             )
         };
+        self.0.decoding.report(
+            if negotiation.attempts.is_empty() {
+                Problem::DeviceFormat
+            } else {
+                Problem::DeviceRate
+            },
+            source.sample_rate(),
+        );
         self.0.lock().error = message.clone();
         Err(OpenFailure {
             negotiation,
@@ -270,6 +290,9 @@ impl Pending {
         };
         let renderer = renderer.as_ptr();
         let mut end = self.render(&ctl, renderer);
+        if matches!(end, RenderEnd::Error(_)) {
+            self.shared.decoding.report(Problem::OutputFailed, 0);
+        }
         let close = unsafe { qy_oh_close(renderer) };
         let consumer = if close == 0 {
             self.callback

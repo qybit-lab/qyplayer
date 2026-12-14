@@ -25,10 +25,59 @@ enum Codec {
     Mp3,
 }
 
+/// Why a track could not be played, in terms a listener can act on. The UI
+/// turns each new notice into a short prompt (like foobar2000's playback
+/// error popup); technical details stay in the diagnostics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub(crate) enum Problem {
+    /// The authorized file could not be opened.
+    Unreadable = 1,
+    /// Not a supported format.
+    Unsupported = 2,
+    /// Invalid data inside the file.
+    Damaged = 3,
+    /// The file ends before its audio does.
+    Incomplete = 4,
+    /// Beyond what this player's buffers support.
+    TooLarge = 5,
+    /// The output refused the sample rate (`value`) at full precision.
+    DeviceRate = 6,
+    /// The output refused this channel count or sample type.
+    DeviceFormat = 7,
+    /// The output failed while playing.
+    OutputFailed = 8,
+}
+
+/// The newest problem; `seq` increases with each one.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Notice {
+    pub seq: u32,
+    pub track: u32,
+    pub kind: u32,
+    pub value: u32,
+}
+
 #[derive(Default)]
 pub(crate) struct DecodedTracks {
     pub current: AtomicU32,
     pub facts: Mutex<HashMap<u32, TrackFacts>>,
+    pub notice: Mutex<Notice>,
+}
+
+impl DecodedTracks {
+    /// Record a problem with the track that is being opened or decoded.
+    pub fn report(&self, problem: Problem, value: u32) {
+        let track = self.current.load(Relaxed);
+        if let Ok(mut notice) = self.notice.lock() {
+            *notice = Notice {
+                seq: notice.seq.wrapping_add(1),
+                track,
+                kind: problem as u32,
+                value,
+            };
+        }
+    }
 }
 
 pub(crate) struct FormatsDecoder {
@@ -207,7 +256,23 @@ impl Decoder for FormatsDecoder {
                 _ => Codec::Builtin,
             };
         }
-        let progress = self.selected_mut().decode(input, eof)?;
+        let progress = match self.selected_mut().decode(input, eof) {
+            Ok(progress) => progress,
+            Err(error) => {
+                if let Some(tracks) = &self.tracks {
+                    tracks.report(
+                        match error {
+                            DecodeError::Unsupported => Problem::Unsupported,
+                            DecodeError::Malformed => Problem::Damaged,
+                            DecodeError::Truncated => Problem::Incomplete,
+                            DecodeError::CapacityExceeded => Problem::TooLarge,
+                        },
+                        0,
+                    );
+                }
+                return Err(error);
+            }
+        };
         if progress.status == Status::End && self.codec == Codec::Mp3 {
             self.record_mp3_repairs();
         }

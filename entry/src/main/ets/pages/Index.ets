@@ -4,7 +4,7 @@ import { image } from '@kit.ImageKit';
 import { NativeStatus } from 'libqy.so';
 import { chooseFiles, chooseFolder, Library, Track, TrackDetails } from '../model/Library';
 import { Line, currentLine, linePosition } from '../model/Lyrics';
-import { Command, playback, streamEffectLabel, PlayMode, modeName, nextMode } from '../model/Playback';
+import { Command, playback, PlayMode, modeName, nextMode } from '../model/Playback';
 import { routeBadge, pcmBadge } from '../model/Route';
 import { Pulse } from './Pulse';
 
@@ -58,6 +58,7 @@ struct Index {
   @StorageLink('qyRoute') outputDevice: string = '';
   @StorageLink('qyForeground') foreground: boolean = true;
   @StorageLink('qyScreenOn') screenOn: boolean = true;
+  @StorageLink('qySpatial') spatial: boolean = false;
   @StorageLink('qyReduceMotion') @Watch('setMaterial') reduceMotion: boolean = false;
   @StorageLink('qyMotion') @Watch('setMaterial') dynamic: boolean = true;
   @State private route: string = 'library';
@@ -82,6 +83,9 @@ struct Index {
   @State private highlight: number = -1;
   @State private settingsOpen: boolean = false;
   @State private libraryKey: number = 0;
+  @State private lastProblem: string = '';
+  private underrunBase: number = 0;
+  private dropoutTold: boolean = false;
   private lastIdentity: string = '';
   private rawDetails?: TrackDetails;
   private flashTimer: number = -1;
@@ -171,7 +175,14 @@ struct Index {
       this.rawDetails = details;
       this.details = details;
     }
+    const notice = playback.takeNotice(status);
+    if (notice) {
+      this.lastProblem = notice;
+      this.toast(notice);
+    }
     if (changed) {
+      this.underrunBase = status.underruns;
+      this.dropoutTold = false;
       this.lastIdentity = id;
       this.trackUri = track?.uri ?? '';
       this.extension = track?.extension ?? '';
@@ -184,12 +195,25 @@ struct Index {
       this.aligning = false;
       this.lyricOffset = track?.lyricOffsetMs ?? 0;
     }
+    // Repeated dropouts in one track are audible: say so once, without numbers.
+    if (!this.dropoutTold && status.underruns - this.underrunBase >= 3) {
+      this.dropoutTold = true;
+      this.toast('播放出现断续，可能是系统繁忙');
+    }
     this.status = status;
     if (this.seekUntil > 0 &&
       (Math.abs(status.positionMs - this.seekTarget) < 360 || Date.now() >= this.seekUntil)) {
       this.seekUntil = 0;
     }
     this.syncLyrics();
+  }
+
+  private toast(message: string): void {
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: message, duration: 4000 });
+    } catch (_) {
+      this.message = message;
+    }
   }
 
   private animate(change: () => void): void {
@@ -248,6 +272,16 @@ struct Index {
     this.aligning = false;
     this.lyricIndex = -1;
     this.syncLyrics();
+  }
+
+  // A tap returns to the cover (as a tap on the cover opened the lyrics); a
+  // long press jumps to the line. While aligning, a tap picks the line.
+  private tapLyrics(line?: Line, index: number = -1): void {
+    if (this.aligning && line !== undefined) {
+      this.tapLine(line, index);
+    } else if (!this.aligning) {
+      this.openPanel('cover');
+    }
   }
 
   private tapLine(line: Line, index: number): void {
@@ -540,11 +574,13 @@ struct Index {
         Toggle({ type: ToggleType.Switch, isOn: this.dynamic && !this.reduceMotion }).selectedColor('#BB8250')
           .enabled(!this.reduceMotion).onChange((value: boolean) => { this.dynamic = value; })
       }.height(44).width('100%')
+      Divider().color(RULE).margin({ top: 2, bottom: 2 })
+      // For reporting a problem; not needed to listen to music.
       Row({ space: 12 }) {
-        this.Icon($r('app.media.ic_files'), 20, DIM)
-        Text('导出播放诊断').fontSize(15).fontColor(TEXT).layoutWeight(1)
-        this.Icon($r('app.media.ic_arrow'), 16, MUTED)
-      }.width('100%').height(40).onClick(() => {
+        this.Icon($r('app.media.ic_files'), 16, MUTED)
+        Text('导出播放诊断').fontSize(13).fontColor(MUTED).layoutWeight(1)
+        this.Icon($r('app.media.ic_arrow'), 14, MUTED)
+      }.width('100%').height(36).onClick(() => {
         this.settingsOpen = false;
         this.exportReport();
       })
@@ -567,7 +603,7 @@ struct Index {
     Column({ space: 10 }) {
       Row({ space: 9 }) {
         Image($r('app.media.qy_mark')).width(27).height(27)
-        Text('QyBit').fontSize(23).fontWeight(FontWeight.Bold).fontColor(TEXT).letterSpacing(-0.6)
+        Text('qyplayer').fontSize(23).fontWeight(FontWeight.Bold).fontColor(TEXT).letterSpacing(-0.6)
         Blank()
         if (this.count > 0) {
           Button({ type: ButtonType.Circle }) { this.Icon($r('app.media.ic_plus'), 22, TEXT) }
@@ -577,7 +613,7 @@ struct Index {
               { value: '选择文件', action: () => { this.select(false); } }
             ])
         }
-        this.Tool($r('app.media.ic_tune'), '显示与诊断', () => {
+        this.Tool($r('app.media.ic_tune'), '设置', () => {
           this.animate(() => { this.settingsOpen = !this.settingsOpen; });
         }, this.settingsOpen)
       }.width('100%')
@@ -645,18 +681,16 @@ struct Index {
   // each Text update, including when this panel is already on screen.
   private linkName(step: number): string {
     if (step === 1) { return '文件 · ' + this.extension; }
-    if (step === 2) { return 'Rust 解码'; }
-    if (step === 3) { return 'OHAudio 请求'; }
-    if (step === 4) { return '输出流读回'; }
-    return '播放设备';
+    if (step === 2) { return '解码'; }
+    if (step === 3) { return '输出'; }
+    return '设备';
   }
 
   private linkValue(step: number): string {
     const s = this.status;
     if (step === 1) { return this.spec(s?.fileRate, s?.fileBits); }
     if (step === 2) { return this.spec(s?.sourceRate, s?.sourceBits, s?.sourceFloat); }
-    if (step === 3) { return this.spec(s?.outputRate, s?.outputBits, s?.outputFloat); }
-    if (step === 4) { return this.readSpec(); }
+    if (step === 3) { return this.readSpec(); }
     return this.outputDevice || '未报告';
   }
 
@@ -666,17 +700,16 @@ struct Index {
       return this.channels(s?.fileChannels) + (s?.lossy ? '  ·  有损' : '') +
         (this.bitrate() ? '  ·  平均 ' + this.bitrate() + ' kbps' : '');
     }
-    if (step === 2) { return 'PCM  ·  ' + this.channels(s?.sourceChannels); }
+    if (step === 2) { return '自有解码器  ·  ' + this.channels(s?.sourceChannels); }
     if (step === 3) {
-      if (!s?.outputRate || !s.sourceRate) { return '尚未建立输出流'; }
-      return s.outputRate === s.sourceRate ? '应用未重采样  ·  普通通路' : '应用已重采样';
+      if (!s?.readRate) { return '尚未建立输出'; }
+      const path = s.direct === 2 ? '设备支持直通，可绕过系统混音' :
+        s.direct === 1 ? '经系统混音' : '是否直通未知';
+      // Only an exception is worth a word: effects still applied by the system.
+      return s.streamEffect === 1 ? path + '  ·  原采样率，未改变样本' : path + '  ·  系统音效可能仍在生效';
     }
-    if (step === 4) {
-      return s?.readRate ? this.channels(s.readChannels) + '  ·  建流时' + streamEffectLabel(s.streamEffect) : '等待读取参数';
-    }
-    if (this.outputDevice.includes('蓝牙')) { return '蓝牙编码未确认  ·  硬件规格未确认'; }
-    if (this.outputDevice.includes('USB')) { return '系统 USB 通路 · 非独占 · 硬件规格未确认'; }
-    return '系统未报告最终硬件采样率与位深';
+    if (this.spatial) { return '系统空间音频已开启，会改变声音，可在系统设置中关闭'; }
+    return '最终硬件采样率与位深由系统决定';
   }
 
   @Builder
@@ -729,28 +762,8 @@ struct Index {
         }.width('100%').padding({ top: 8, bottom: 8 })
         this.LinkStep(1)
         this.LinkStep(2)
-        if (this.status?.mp3Shortfall) {
-          Row({ space: 7 }) {
-            Text('MP3').fontSize(10).fontFamily('monospace').fontColor(DIM)
-            Text('结尾比文件声明短 ' + (this.status?.mp3Shortfall ?? 0) + ' 个样本（剪切过的文件），未补出')
-              .fontSize(12).layoutWeight(1).fontColor(DIM)
-          }.width('100%').padding({ left: 41, bottom: 5 })
-        }
         this.LinkStep(3)
         this.LinkStep(4)
-        this.LinkStep(5)
-        Divider().color(RULE).margin({ top: 4, bottom: 12 })
-        Row() {
-          Text('PCM 缓冲').fontSize(12).fontColor(DIM)
-          Blank()
-          Text((this.status?.queued ?? 0) + ' 帧').fontColor(TEXT).fontFamily('monospace').fontSize(12)
-          Text('    欠载 ' + (this.status?.underruns ?? 0) + ' 次').fontSize(12)
-            .fontColor(this.status?.underruns ? '#FFAB89' : DIM)
-        }.width('100%')
-        if (this.status?.skipped) {
-          Text('已跳过 ' + this.status?.skipped + ' 首无法播放的曲目').fontSize(12).fontColor('#FFAB89')
-            .width('100%').padding({ top: 7 })
-        }
       }.width('100%').padding({ left: 16, right: 16, top: 6, bottom: 16 })
     }.width('100%').constraintSize({ maxHeight: '100%' }).borderRadius(24)
       .backgroundColor(this.material ? Color.Transparent : SURFACE).systemMaterial(this.material)
@@ -769,10 +782,14 @@ struct Index {
               .opacity(i === this.lyricIndex ? 1 : Math.abs(i - this.lyricIndex) === 1 ? 0.76 : 0.53)
               .textAlign(TextAlign.Center).width('100%').padding({ top: 13, bottom: 13 })
               .animation({ duration: this.motion() ? 210 : 0, curve: Curve.EaseOut })
-              .onClick(() => this.tapLine(line, i))
+              .onClick(() => this.tapLyrics(line, i))
+              .gesture(LongPressGesture({ duration: 450 }).onAction(() => {
+                if (!this.aligning) { this.tapLine(line, i); }
+              }))
           }
         }, (line: Line) => this.trackUri + '/' + line.time + '/' + line.text)
       }.width('100%').height('100%').scrollBar(BarState.Off)
+        .onClick(() => this.tapLyrics())
         .contentStartOffset(Math.max(0, this.paneHeight / 2 - 30))
         .contentEndOffset(Math.max(0, this.paneHeight / 2 - 30))
         .onAppear(() => {
@@ -786,7 +803,7 @@ struct Index {
         Text('暂无歌词').fontColor(TEXT).fontSize(19)
         Text('将同名 UTF-8 歌词与歌曲放在同一目录，\n或在选择文件时一起选中 LRC。')
           .fontColor(DIM).fontSize(13).lineHeight(21).textAlign(TextAlign.Center)
-      }.width('100%')
+      }.width('100%').height('100%').justifyContent(FlexAlign.Center).onClick(() => this.tapLyrics())
     }
   }
 
@@ -862,6 +879,7 @@ struct Index {
         Button('对齐歌词').fontColor(this.tint()).fontSize(14).backgroundColor('#19FFFFFF').height(38)
           .enabled((this.status?.outputRate ?? 0) > 0)
           .onClick(() => { this.aligning = true; })
+        Text('长按一句可跳转').fontSize(12).fontColor(MUTED).margin({ left: 4 })
         Blank()
         if (this.lyricOffset !== 0) {
           Text((this.lyricOffset > 0 ? '延后 ' : '提前 ') + (Math.abs(this.lyricOffset) / 1000).toFixed(2) + ' 秒')
@@ -886,6 +904,14 @@ struct Index {
         Divider().vertical(true).height(11).color('#54FFFFFF')
         Text(this.sourceText()).fontFamily('monospace').fontColor(this.tint()).fontSize(12).maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
+        if (this.status?.direct === 2) {
+          Text('直通').fontColor(this.tint()).fontSize(10)
+            .border({ color: RULE, width: 0.7, radius: 4 }).padding({ left: 4, right: 4, top: 2, bottom: 2 })
+        }
+        if (this.spatial) {
+          Text('空间音频').fontColor('#FFAB89').fontSize(10)
+            .border({ color: '#55FFAB89', width: 0.7, radius: 4 }).padding({ left: 4, right: 4, top: 2, bottom: 2 })
+        }
         if (this.outputDevice.includes('蓝牙') || this.outputDevice.includes('USB')) {
           Text(routeBadge(this.outputDevice)).fontColor(this.tint()).fontSize(10).fontFamily('monospace')
             .border({ color: RULE, width: 0.7, radius: 4 }).padding({ left: 4, right: 4, top: 2, bottom: 2 })
@@ -961,8 +987,12 @@ struct Index {
           this.paneWidth = Number(area.width);
           this.paneHeight = Number(area.height);
         })
-      if (this.status?.error || this.status?.focusLost) {
-        Text(this.status?.error || '音频焦点暂时不可用').fontColor('#FFB19A').fontSize(13)
+      if (this.status?.focusLost) {
+        Text('其他应用正在播放声音，已暂停').fontColor('#FFB19A').fontSize(13)
+          .maxLines(2).width('100%').margin({ bottom: 8 })
+      } else if (this.status?.error && !this.status?.running) {
+        // Playback stopped on a problem; the prompt has gone, keep the reason.
+        Text(this.lastProblem || '无法继续播放').fontColor('#FFB19A').fontSize(13)
           .maxLines(2).width('100%').margin({ bottom: 8 })
       }
       if (this.panel === 'lyrics' && this.details?.lyrics.length) {

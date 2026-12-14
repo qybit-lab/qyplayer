@@ -181,6 +181,10 @@ extern "C" fn presented(_: *mut c_void, _: i32) -> i64 {
         (d.position - d.lag).max(0)
     }
 }
+#[unsafe(export_name = "qy_oh_direct_supported")]
+extern "C" fn direct_supported(_: i32, _: i32, _: i32) -> i32 {
+    1
+}
 #[unsafe(export_name = "qy_oh_position")]
 extern "C" fn position(_: *mut c_void) -> i64 {
     let d = DRIVER.lock().unwrap();
@@ -234,6 +238,7 @@ fn expect_event(track: u32, rate: u32, bits: u32) {
     assert_eq!(current.read_channels, 2);
     assert_eq!(current.stream_id, rate + 10);
     assert_eq!(current.stream_effect, 1);
+    assert_eq!(current.direct, 2);
     snapshots.clear();
 }
 
@@ -281,8 +286,12 @@ fn missing_next_file_does_not_block_the_following_song() {
     wav(0, 44_100, 16);
     wav(2, 44_100, 16);
     qy_play(8, 3, 0);
+    let before = snapshot().notice_seq;
     let valid = pump_until(1500, |s| s.track == 2 && s.playing > 0);
     assert_eq!(valid.skipped, 1);
+    // The listener is told which track was skipped and why.
+    assert_ne!(valid.notice_seq, before);
+    assert_eq!((valid.notice_track, valid.notice_kind), (1, 1));
 }
 
 #[test]

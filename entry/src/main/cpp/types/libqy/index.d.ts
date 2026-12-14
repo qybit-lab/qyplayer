@@ -25,6 +25,13 @@ export interface NativeStatus {
   readSample: number;
   streamId: number;
   streamEffect: number;
+  /** OHAudio direct playback for this format and device: 2 supported, 1 not, 0 unknown. */
+  direct: number;
+  /** Increases with each playback problem; see noticeKind. */
+  noticeSeq: number;
+  noticeTrack: number;
+  noticeKind: number;
+  noticeValue: number;
   fileBytes: number;
   positionMs: number;
   durationMs: number;

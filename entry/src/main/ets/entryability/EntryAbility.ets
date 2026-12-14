@@ -11,7 +11,7 @@ export default class EntryAbility extends UIAbility {
 
   onWindowStageCreate(stage: window.WindowStage): void {
     playback.init(this.context);
-    stage.loadContent('pages/Index').catch(() => hilog.error(0x0230, 'QyBit', 'Loading the library page failed'));
+    stage.loadContent('pages/Index').catch(() => hilog.error(0x0230, 'qyplayer', 'Loading the library page failed'));
     this.observeScreen();
   }
 

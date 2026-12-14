@@ -44,7 +44,28 @@ function systemMode(mode: number): avSession.LoopMode {
 }
 
 const DOMAIN: number = 0x0230;
-const TAG: string = 'QyBit';
+const TAG: string = 'qyplayer';
+
+/** Why a track could not be played, in words a listener can act on. */
+export function problemText(kind: number, value: number): string {
+  switch (kind) {
+    case 1: return '无法读取文件，可能已被移动，或需要重新选择音乐目录';
+    case 2: return '不是支持的音频格式';
+    case 3: return '文件已损坏';
+    case 4: return '文件不完整';
+    case 5: return '超出本播放器支持的范围';
+    case 6: return '当前输出设备不支持 ' + value / 1000 + ' kHz，无法按原规格播放';
+    case 7: return '当前输出设备不支持这种声道或样本格式';
+    case 8: return '音频输出出错';
+    default: return '无法播放';
+  }
+}
+
+export function directLabel(direct: number): string {
+  if (direct === 2) { return '支持（系统可绕过混音）'; }
+  if (direct === 1) { return '不支持（经系统混音）'; }
+  return '未知';
+}
 
 export function streamEffectLabel(mode: number): string {
   if (mode === 1) { return '流音效已关闭'; }
@@ -72,6 +93,7 @@ class Playback {
   private taskWanted: boolean = false;
   private taskRetryAt: number = 0;
   private systemMessage: string = '';
+  private noticeSeen: number = 0;
 
   init(context: common.UIAbilityContext): void {
     this.context = context;
@@ -128,7 +150,7 @@ class Playback {
         requestCode: 0,
         actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
       });
-      session = await avSession.createAVSession(context, 'QyBit', 'audio');
+      session = await avSession.createAVSession(context, 'qyplayer', 'audio');
       session.on('play', () => this.command(Command.Resume));
       session.on('pause', () => this.command(Command.Pause));
       session.on('stop', () => this.command(Command.Stop));
@@ -233,6 +255,17 @@ class Playback {
     }
   }
 
+  /** The prompt for a problem the listener has not seen yet, once per notice. */
+  takeNotice(status: NativeStatus): string | undefined {
+    if (!status.noticeSeq || status.noticeSeq === this.noticeSeen) {
+      return undefined;
+    }
+    this.noticeSeen = status.noticeSeq;
+    const title = this.queues.get(status.generation)?.[status.noticeTrack]?.title;
+    const reason = problemText(status.noticeKind, status.noticeValue);
+    return title ? '无法播放《' + title + '》：' + reason : '无法播放：' + reason;
+  }
+
   track(status: NativeStatus): Track | undefined {
     return this.queues.get(status.generation)?.[status.track];
   }
@@ -315,7 +348,9 @@ class Playback {
         artist: details.artist,
         album: details.album,
         duration: Math.round(state.durationMs || details.duration),
-        mediaImage: details.cover
+        mediaImage: details.cover,
+        // The LRC text lets the system media controls show lyrics where they support it.
+        lyric: details.lyricText || undefined
       };
       session.setAVMetadata(metadata).catch(() => hilog.warn(DOMAIN, TAG, 'AVSession metadata update failed'));
     }
@@ -353,13 +388,13 @@ class Playback {
   async exportDiagnostics(context: common.UIAbilityContext): Promise<boolean> {
     const state = native.snapshot();
     const options = new picker.DocumentSaveOptions();
-    options.newFileNames = ['QyBit-playback.txt'];
+    options.newFileNames = ['qyplayer-diagnostics.txt'];
     const files = await new picker.DocumentViewPicker(context).save(options);
     if (files.length === 0) {
       return false;
     }
     const text = [
-      'QyBit HarmonyOS 播放诊断',
+      'qyplayer 播放诊断',
       'Rust 状态 ' + (state.loaded > 0 ? '已加载' : '未初始化'),
       '播放模式 ' + modeName(state.mode) + ' · 序号 ' + (state.track + 1) + '/' + this.queue(state).length,
       '本次队列跳过 ' + state.skipped + ' · 本进程尾帧等待回退 ' + state.estimatedDrains,
@@ -369,6 +404,10 @@ class Playback {
       '流读回 ' + state.readRate + ' Hz / 格式码 ' + state.readSample + ' / ' + state.readChannels + ' 声道',
       '输出请求 OHAudio ' + state.outputRate + ' Hz / ' + state.outputBits + ' bit',
       '建流时 ' + streamEffectLabel(state.streamEffect),
+      '直通输出 ' + directLabel(state.direct),
+      '系统空间音频 ' + (AppStorage.get<boolean>('qySpatial') ? '开启' : '未开启或未知'),
+      '最近的问题 ' + (state.noticeSeq ? '第 ' + (state.noticeTrack + 1) + ' 首 · ' + problemText(state.noticeKind, state.noticeValue) : '无'),
+      '错误详情 ' + (state.error || '无'),
       '播放设备类型 ' + (AppStorage.get<string>('qyRoute') || '未报告'),
       '最终硬件参数 未确认',
       '封面律动 ' + (AppStorage.get<string>('qyPulseReport') || '尚未采集'),

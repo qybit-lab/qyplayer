@@ -58,6 +58,11 @@ struct Snapshot {
     read_sample: u32,
     stream_id: u32,
     stream_effect: u32,
+    direct: u32,
+    notice_seq: u32,
+    notice_track: u32,
+    notice_kind: u32,
+    notice_value: u32,
     file_bytes: f64,
     position_ms: f64,
     duration_ms: f64,
@@ -70,8 +75,8 @@ struct Snapshot {
 // `QySnapshot` in module.cpp mirrors this layout field by field, and the
 // visual window is `QY_SPECTRUM_WINDOW` there. Both sides assert the same
 // numbers, so a field added on one side only fails to compile.
-const _: () = assert!(std::mem::size_of::<Snapshot>() == 160);
-const _: () = assert!(std::mem::offset_of!(Snapshot, file_bytes) == 104);
+const _: () = assert!(std::mem::size_of::<Snapshot>() == 184);
+const _: () = assert!(std::mem::offset_of!(Snapshot, file_bytes) == 128);
 const _: () = assert!(WINDOW == 512);
 
 #[unsafe(no_mangle)]
@@ -165,10 +170,17 @@ extern "C" fn qy_snapshot(
                 out.read_sample = device.sample;
                 out.stream_id = device.stream_id;
                 out.stream_effect = device.stream_effect;
+                out.direct = device.direct;
             }
             out.output_bits = output.container_bits().into();
             out.output_float = output.encoding().float_bits().is_some().into();
         }
+    }
+    if let Ok(notice) = player.shared.decoding.notice.lock() {
+        out.notice_seq = notice.seq;
+        out.notice_track = notice.track;
+        out.notice_kind = notice.kind;
+        out.notice_value = notice.value;
     }
     copy_text(error, &state.error);
     copy_text(diagnostic, &state.diagnostic);

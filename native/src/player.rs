@@ -104,7 +104,9 @@ impl TrackSource for Source {
         let generation = self.request.generation;
         let file = match self.prefetch.take((generation, index)) {
             Some(file) => file,
-            None => ffi::open_track(generation, index)?,
+            None => ffi::open_track(generation, index).inspect_err(|_| {
+                self.decoding.report(crate::decoder::Problem::Unreadable, 0);
+            })?,
         };
         if track + 1 < self.count() {
             let next = self.order.index(track + 1, self.request.track);

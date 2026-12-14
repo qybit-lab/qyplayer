@@ -34,6 +34,8 @@ export class TrackDetails {
   accent: string = '#F5C793';
   ambient: string = '#27262C';
   lyrics: Line[] = [];
+  /** The LRC text as read, for the system media controls (lock screen). */
+  lyricText: string = '';
 
   constructor(track: Track) {
     this.title = track.title;
@@ -163,7 +165,8 @@ export async function readDetails(track: Track): Promise<TrackDetails> {
         if (size > 0 && size <= 1024 * 1024) {
           const bytes = new ArrayBuffer(size);
           const count = await fs.read(lyrics.fd, bytes);
-          details.lyrics = parseLrc(util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(bytes, 0, count)));
+          details.lyricText = util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(bytes, 0, count));
+          details.lyrics = parseLrc(details.lyricText);
         }
       } finally {
         await fs.close(lyrics);

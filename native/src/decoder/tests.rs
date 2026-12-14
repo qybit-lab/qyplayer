@@ -214,7 +214,14 @@ fn a_damaged_flac_frame_is_reported_while_playing() {
     assert_eq!(try_decode(&mut decoder, &encoded), Ok(20_000));
     let middle = encoded.len() / 2;
     encoded[middle] ^= 0x10;
+    let tracks = Arc::new(DecodedTracks::default());
+    tracks.current.store(7, Relaxed);
+    decoder.attach(Arc::new(Visual::default()), tracks.clone());
     assert!(try_decode(&mut decoder, &encoded).is_err());
+    // It is reported as a damaged file for track 7, for the UI prompt.
+    let notice = *tracks.notice.lock().unwrap();
+    assert_eq!((notice.seq, notice.track), (1, 7));
+    assert_eq!(notice.kind, super::Problem::Damaged as u32);
 }
 
 fn sine_mp3(frames: usize) -> Vec<u8> {

@@ -2,6 +2,7 @@
 #include <time.h>
 #include <ohaudio/native_audiorenderer.h>
 #include <ohaudio/native_audiostreambuilder.h>
+#include <ohaudio/native_audio_stream_manager.h>
 
 extern int32_t qy_oh_write(const void *cookie, void *buffer, int32_t bytes);
 extern void qy_oh_interrupt(const void *cookie, int32_t hint);
@@ -140,6 +141,31 @@ int64_t qy_oh_presented(OH_AudioRenderer *renderer, int32_t rate)
         return -1;
     }
     return frames + elapsed * rate / 1000000000LL;
+}
+
+// Whether the system can play this PCM format to the current output device
+// without its mixer (direct playback, API 26.0.0). This states what the system
+// supports for the format and device, not which path a stream took.
+// 1 yes, 0 no, -1 unknown.
+int32_t qy_oh_direct_supported(int32_t rate, int32_t channels, int32_t sample)
+{
+    const OH_AudioStream_SampleFormat formats[] = {
+        AUDIOSTREAM_SAMPLE_U8, AUDIOSTREAM_SAMPLE_S16LE, AUDIOSTREAM_SAMPLE_S24LE,
+        AUDIOSTREAM_SAMPLE_S32LE, AUDIOSTREAM_SAMPLE_F32LE,
+    };
+    OH_AudioStreamManager *manager = NULL;
+    if (sample < 1 || sample >= (int32_t)(sizeof(formats) / sizeof(formats[0])) || rate <= 0 ||
+        (channels != 1 && channels != 2) ||
+        OH_AudioManager_GetAudioStreamManager(&manager) != AUDIOCOMMON_RESULT_SUCCESS || manager == NULL) {
+        return -1;
+    }
+    OH_AudioStreamInfo info = {
+        .samplingRate = rate,
+        .channelLayout = channels == 1 ? CH_LAYOUT_MONO : CH_LAYOUT_STEREO,
+        .encodingType = AUDIOSTREAM_ENCODING_TYPE_RAW,
+        .sampleFormat = formats[sample],
+    };
+    return OH_AudioStreamManager_IsDirectPlaybackSupported(manager, &info, AUDIOSTREAM_USAGE_MUSIC) ? 1 : 0;
 }
 
 // Only called once per drain on the stream worker. Account for callback buffering
