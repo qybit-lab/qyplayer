@@ -34,6 +34,7 @@ unsafe extern "C" {
     fn qy_oh_start(renderer: *mut c_void) -> i32;
     fn qy_oh_pause(renderer: *mut c_void) -> i32;
     fn qy_oh_position(renderer: *mut c_void) -> i64;
+    fn qy_oh_presented(renderer: *mut c_void, rate: i32) -> i64;
     fn qy_oh_tail_wait_ms(renderer: *mut c_void, rate: i32) -> i32;
     fn qy_oh_close(renderer: *mut c_void) -> i32;
 }
@@ -176,6 +177,7 @@ impl Backend for Output {
                             stream_effect,
                         });
                     }
+                    self.0.backlog.store(0, Relaxed);
                     negotiation.chosen = Some(negotiation.attempts.len() - 1);
                     return Ok(Pending {
                         renderer: Some(renderer),
@@ -300,6 +302,7 @@ impl Pending {
             self.retain_failed_callback();
         }
         self.shared.queued.store(0, Release);
+        self.shared.backlog.store(0, Relaxed);
         ctl.ended.store(true, Release);
         if let Some(producer) = &ctl.producer {
             producer.unpark();
@@ -325,6 +328,22 @@ impl Pending {
             }),
         );
         Box::leak(old);
+    }
+
+    /// Frames handed to OHAudio that have not been heard yet: system buffers,
+    /// device and Bluetooth latency. The UI clock subtracts them. Implausible
+    /// values (more than a second, e.g. right after a route change resets the
+    /// position) keep the previous estimate.
+    fn measure_backlog(&self, renderer: *mut c_void) {
+        let rate = self.format.sample_rate();
+        let presented = unsafe { qy_oh_presented(renderer, rate as i32) };
+        let written = self.callback.last_media_frame.load(Acquire);
+        if let Ok(presented) = u64::try_from(presented) {
+            let backlog = written.saturating_sub(presented);
+            if backlog <= u64::from(rate) {
+                self.shared.backlog.store(backlog, Relaxed);
+            }
+        }
     }
 
     fn render(&mut self, ctl: &RenderControl, renderer: *mut c_void) -> RenderEnd {
@@ -374,6 +393,9 @@ impl Pending {
             self.shared
                 .queued
                 .store(self.callback.queued.load(Relaxed), Relaxed);
+            if playing {
+                self.measure_backlog(renderer);
+            }
             if playing
                 && ctl.eof.load(Acquire)
                 && ctl.valid_frames.load(Acquire) >= ctl.pushed_frames.load(Acquire)

@@ -134,7 +134,7 @@ extern "C" fn qy_snapshot(
             out.source_float = source.encoding().float_bits().is_some().into();
             out.lossy = source.is_lossy().into();
             let frames_to_ms = 1000.0 / f64::from(source.sample_rate());
-            out.position_ms = status.position_frames as f64 * frames_to_ms;
+            out.position_ms = heard_frames(&player.shared, status) as f64 * frames_to_ms;
             if let Ok(facts) = player.shared.decoding.facts.lock()
                 && let Some(file) = facts.get(&state.track)
             {
@@ -169,6 +169,17 @@ extern "C" fn qy_snapshot(
     copy_text(diagnostic, &state.diagnostic);
 }
 
+/// The playback position as heard: frames handed to OHAudio minus those still
+/// in system buffers. Progress, lyrics and the pulse all use this clock.
+fn heard_frames(shared: &crate::player::Shared, status: qy_player::Status) -> u64 {
+    if status.device.is_none() {
+        return status.position_frames;
+    }
+    status
+        .position_frames
+        .saturating_sub(shared.backlog.load(Relaxed))
+}
+
 fn copy_text(out: &mut [c_char; 768], text: &str) {
     let mut end = text.len().min(out.len() - 1);
     while !text.is_char_boundary(end) {
@@ -194,7 +205,7 @@ extern "C" fn qy_visual(out: &mut [f32; WINDOW]) -> u32 {
             player
                 .shared
                 .visual
-                .read(state.track, status.position_frames, out)
+                .read(state.track, heard_frames(&player.shared, status), out)
         }
         _ => 0,
     }

@@ -120,6 +120,28 @@ int64_t qy_oh_position(OH_AudioRenderer *renderer)
     return OH_AudioRenderer_GetAudioTimestampInfo(renderer, &frames, &time) == AUDIOSTREAM_SUCCESS ? frames : -1;
 }
 
+// Frames presented by now: the last position committed to hardware,
+// extrapolated with the monotonic clock the timestamp uses. -1 while the
+// stream is not running, before its first commit, or when the stamp is stale.
+int64_t qy_oh_presented(OH_AudioRenderer *renderer, int32_t rate)
+{
+    int64_t frames = 0;
+    int64_t stamp = 0;
+    struct timespec now;
+    if (rate <= 0 || OH_AudioRenderer_GetAudioTimestampInfo(renderer, &frames, &stamp) != AUDIOSTREAM_SUCCESS ||
+        frames < 0 || clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+        return -1;
+    }
+    int64_t elapsed = (int64_t)now.tv_sec * 1000000000LL + now.tv_nsec - stamp;
+    if (elapsed < 0) {
+        elapsed = 0;
+    }
+    if (elapsed > 500000000LL) {
+        return -1;
+    }
+    return frames + elapsed * rate / 1000000000LL;
+}
+
 // Only called once per drain on the stream worker. Account for callback buffering
 // in addition to the route's estimate, which excludes live buffer occupancy.
 int32_t qy_oh_tail_wait_ms(OH_AudioRenderer *renderer, int32_t rate)
