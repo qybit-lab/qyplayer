@@ -1,0 +1,200 @@
+//! Thin C ABI owned by the application process.
+use std::ffi::{c_char, c_int};
+use std::fs::File;
+use std::io;
+use std::os::fd::FromRawFd;
+use std::sync::atomic::Ordering::Relaxed;
+
+use crate::player::Player;
+use crate::visual::WINDOW;
+
+unsafe extern "C" {
+    fn qy_status_changed();
+    fn qy_resolve_fd(generation: u32, track: u32) -> c_int;
+}
+
+pub fn changed() {
+    // Only the non-real-time player worker signals discrete transitions.
+    unsafe {
+        qy_status_changed();
+    }
+}
+
+pub fn open_track(generation: u32, track: u32) -> io::Result<File> {
+    // The resolver returns a new close-on-exec descriptor, or -1 on failure.
+    let fd = unsafe { qy_resolve_fd(generation, track) };
+    if fd < 0 {
+        return Err(io::Error::other("无法读取已授权的音乐文件"));
+    }
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct Snapshot {
+    generation: u32,
+    track: u32,
+    loaded: u32,
+    running: u32,
+    playing: u32,
+    play_intent: u32,
+    focus_lost: u32,
+    mode: u32,
+    estimated_drains: u32,
+    skipped: u32,
+    integrity: u32,
+    source_rate: u32,
+    source_bits: u32,
+    source_channels: u32,
+    source_float: u32,
+    lossy: u32,
+    output_rate: u32,
+    output_bits: u32,
+    output_float: u32,
+    file_rate: u32,
+    file_bits: u32,
+    file_channels: u32,
+    read_rate: u32,
+    read_channels: u32,
+    read_sample: u32,
+    stream_id: u32,
+    stream_effect: u32,
+    file_bytes: f64,
+    position_ms: f64,
+    duration_ms: f64,
+    underruns: f64,
+    queued: f64,
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn qy_play(generation: u32, count: u32, track: u32) {
+    Player::global().play(generation, count, track);
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn qy_command(kind: u32, value: u32) {
+    let player = Player::global();
+    match kind {
+        0 => player.set_paused(true),
+        1 => player.set_paused(false),
+        2 => player.skip(-1),
+        3 => player.skip(1),
+        4 => player.seek(value),
+        5 => match value {
+            0 => player.set_mode(crate::order::Mode::Sequence),
+            1 => player.set_mode(crate::order::Mode::Single),
+            3 => player.set_mode(crate::order::Mode::Shuffle),
+            _ => {}
+        },
+        6 => player.stop(),
+        7 => player.shared.visual.set_enabled(value != 0),
+        _ => {}
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn qy_snapshot(
+    out: &mut Snapshot,
+    error: &mut [c_char; 768],
+    diagnostic: &mut [c_char; 768],
+) {
+    let player = Player::global();
+    let state = player.shared.lock();
+    *out = Snapshot {
+        generation: state.generation,
+        track: state.track,
+        loaded: state.loaded.into(),
+        running: state.running.into(),
+        playing: (state.running
+            && state.play_intent
+            && state
+                .status
+                .is_some_and(|s| s.active && !s.paused && s.device.is_some()))
+        .into(),
+        play_intent: state.play_intent.into(),
+        focus_lost: player.shared.focus_lost.load(Relaxed).into(),
+        mode: state.order.mode as u32,
+        estimated_drains: player.shared.estimated_drains.load(Relaxed) as u32,
+        skipped: state.status.map_or(0, |s| s.skipped_tracks),
+        queued: if state.status.is_some_and(|s| s.device.is_some()) {
+            player.shared.queued.load(Relaxed) as f64
+        } else {
+            0.0
+        },
+        ..Default::default()
+    };
+    if let Some(status) = state.status {
+        out.underruns = status.underrun_events as f64;
+        if let Some(source) = status.source {
+            out.source_rate = source.sample_rate();
+            out.source_bits = source.bits().into();
+            out.source_channels = source.channels().into();
+            out.source_float = source.encoding().float_bits().is_some().into();
+            out.lossy = source.is_lossy().into();
+            let frames_to_ms = 1000.0 / f64::from(source.sample_rate());
+            out.position_ms = status.position_frames as f64 * frames_to_ms;
+            if let Ok(facts) = player.shared.decoding.facts.lock()
+                && let Some(file) = facts.get(&state.track)
+            {
+                out.integrity = file.integrity as u32;
+                out.file_rate = file.rate;
+                out.file_bits = file.bits;
+                out.file_channels = file.channels;
+                out.file_bytes = file.bytes as f64;
+                out.duration_ms = file.frames as f64 * frames_to_ms;
+            }
+        }
+        if let Some(output) = status.device {
+            out.output_rate = output.sample_rate();
+            if let Ok(applied) = player.shared.readback.lock()
+                && let Some(device) = *applied
+                && device.rate == out.output_rate
+                && device.channels == u32::from(output.channels())
+            {
+                out.read_rate = device.rate;
+                out.read_channels = device.channels;
+                out.read_sample = device.sample;
+                out.stream_id = device.stream_id;
+                out.stream_effect = device.stream_effect;
+            }
+            out.output_bits = output.container_bits().into();
+            out.output_float = output.encoding().float_bits().is_some().into();
+        }
+    }
+    copy_text(error, &state.error);
+    copy_text(diagnostic, &state.diagnostic);
+}
+
+fn copy_text(out: &mut [c_char; 768], text: &str) {
+    let mut end = text.len().min(out.len() - 1);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    for (dest, byte) in out.iter_mut().zip(text.bytes().take(end)) {
+        *dest = byte as c_char;
+    }
+    out[end] = 0;
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn qy_visual(out: &mut [f32; WINDOW]) -> u32 {
+    let player = Player::global();
+    let state = player.shared.lock();
+    match state.status {
+        Some(status)
+            if player.shared.visual.enabled()
+                && state.play_intent
+                && status.active
+                && !status.paused =>
+        {
+            player
+                .shared
+                .visual
+                .read(state.track, status.position_frames, out)
+        }
+        _ => 0,
+    }
+}
+
+#[cfg(all(test, not(target_env = "ohos")))]
+mod transitions;

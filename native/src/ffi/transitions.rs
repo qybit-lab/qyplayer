@@ -1,0 +1,424 @@
+//! Host-only integration test. Run the real scheduler, file probe and decoder
+//! while a test driver pulls real PCM from the renderer callback.
+use super::*;
+use std::ffi::c_void;
+use std::os::fd::IntoRawFd;
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
+
+static SERIAL: Mutex<()> = Mutex::new(());
+#[derive(Default)]
+struct Driver {
+    cookie: usize,
+    running: bool,
+    stride: usize,
+    rate: i32,
+    position: i64,
+    stale_clock: bool,
+    streams: Vec<(i32, Vec<u8>)>,
+}
+static DRIVER: std::sync::LazyLock<Mutex<Driver>> = std::sync::LazyLock::new(Mutex::default);
+
+struct Fixture(std::sync::MutexGuard<'static, ()>);
+impl Fixture {
+    fn start() -> Self {
+        let guard = Self(SERIAL.lock().unwrap_or_else(|e| e.into_inner()));
+        *DRIVER.lock().unwrap() = Driver::default();
+        HISTORY.lock().unwrap().clear();
+        qy_command(5, 0);
+        guard
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = &self.0;
+        qy_command(6, 0);
+        for _ in 0..200 {
+            if !Player::global().shared.lock().has_worker() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        for track in 0..5 {
+            let _ = std::fs::remove_file(test_path(track));
+        }
+    }
+}
+
+// Simulate the OHAudio service. Close takes the same guard, so the callback
+// context cannot be freed while a test is issuing a request.
+fn pump_until(limit_ms: u64, condition: impl Fn(&Snapshot) -> bool) -> Snapshot {
+    let begin = std::time::Instant::now();
+    let mut bytes = [0_u8; 65536];
+    loop {
+        let s = snapshot();
+        if condition(&s) {
+            return s;
+        }
+        assert!(
+            begin.elapsed().as_millis() < u128::from(limit_ms),
+            "stalled on track {}, rate {}, running {}, position {}ms, {}",
+            s.track,
+            s.output_rate,
+            s.running,
+            s.position_ms,
+            Player::global().shared.lock().error
+        );
+        {
+            let mut d = DRIVER.lock().unwrap();
+            if d.running {
+                let size = (d.rate as usize / 25) * d.stride;
+                let got = crate::output::qy_oh_write(
+                    d.cookie as *const c_void,
+                    bytes.as_mut_ptr(),
+                    size as i32,
+                ) as usize;
+                d.position += (got / d.stride) as i64;
+                d.streams
+                    .last_mut()
+                    .unwrap()
+                    .1
+                    .extend_from_slice(&bytes[..got]);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(4));
+    }
+}
+
+static HISTORY: Mutex<Vec<Snapshot>> = Mutex::new(Vec::new());
+static NOTICE: Condvar = Condvar::new();
+
+fn snapshot() -> Snapshot {
+    let mut s = Snapshot::default();
+    qy_snapshot(&mut s, &mut [0; 768], &mut [0; 768]);
+    s
+}
+
+#[unsafe(export_name = "qy_status_changed")]
+extern "C" fn signal() {
+    let s = snapshot();
+    HISTORY.lock().unwrap().push(s);
+    NOTICE.notify_one();
+}
+
+#[unsafe(export_name = "qy_resolve_fd")]
+extern "C" fn resolve(_generation: u32, track: u32) -> i32 {
+    File::open(test_path(track)).map_or(-1, IntoRawFd::into_raw_fd)
+}
+
+#[unsafe(export_name = "qy_oh_open")]
+extern "C" fn open(
+    rate: i32,
+    channels: i32,
+    sample: i32,
+    cookie: *mut c_void,
+    handle: *mut *mut c_void,
+    actual: *mut i32,
+    count: *mut i32,
+    encoding: *mut i32,
+    stream_id: *mut u32,
+) -> i32 {
+    let mut d = DRIVER.lock().unwrap();
+    d.cookie = cookie as usize;
+    d.running = false;
+    d.stride = channels as usize * [1, 2, 3, 4, 4][sample as usize];
+    d.rate = rate;
+    d.position = 0;
+    unsafe {
+        *handle = std::ptr::dangling_mut::<u8>().cast();
+        *actual = rate;
+        *count = channels;
+        *encoding = sample;
+        *stream_id = rate as u32 + 10;
+    }
+    0
+}
+
+#[unsafe(export_name = "qy_oh_disable_effects")]
+extern "C" fn effects(_: *mut c_void) -> u32 {
+    1
+}
+
+#[unsafe(export_name = "qy_oh_start")]
+extern "C" fn start(_: *mut c_void) -> i32 {
+    let mut d = DRIVER.lock().unwrap();
+    let rate = d.rate;
+    if d.position == 0 {
+        d.streams.push((rate, Vec::new()));
+    }
+    d.running = true;
+    0
+}
+#[unsafe(export_name = "qy_oh_pause")]
+extern "C" fn pause(_: *mut c_void) -> i32 {
+    DRIVER.lock().unwrap().running = false;
+    0
+}
+#[unsafe(export_name = "qy_oh_close")]
+extern "C" fn close(_: *mut c_void) -> i32 {
+    DRIVER.lock().unwrap().running = false;
+    0
+}
+#[unsafe(export_name = "qy_oh_tail_wait_ms")]
+extern "C" fn tail_wait(_: *mut c_void, _: i32) -> i32 {
+    400
+}
+#[unsafe(export_name = "qy_oh_position")]
+extern "C" fn position(_: *mut c_void) -> i64 {
+    let d = DRIVER.lock().unwrap();
+    if d.stale_clock { -1 } else { d.position }
+}
+
+fn test_path(track: u32) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("qybit-events-{}-{track}.wav", std::process::id()))
+}
+
+fn wav(track: u32, rate: u32, bits: u16) {
+    let stride = 2 * bits / 8;
+    let bytes = rate * u32::from(stride);
+    let mut file = b"RIFF".to_vec();
+    file.extend((bytes + 36).to_le_bytes());
+    file.extend(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
+    file.extend(rate.to_le_bytes());
+    file.extend(bytes.to_le_bytes());
+    file.extend(stride.to_le_bytes());
+    file.extend(bits.to_le_bytes());
+    file.extend(b"data");
+    file.extend(bytes.to_le_bytes());
+    file.resize(file.len() + bytes as usize, 0x21 + track as u8);
+    std::fs::write(test_path(track), file).unwrap();
+}
+
+fn expect_event(track: u32, rate: u32, bits: u32) {
+    let (mut snapshots, timeout) = NOTICE
+        .wait_timeout_while(HISTORY.lock().unwrap(), Duration::from_secs(3), |log| {
+            !log.iter()
+                .any(|s| s.track == track && s.output_rate == rate && s.source_rate == rate)
+        })
+        .unwrap();
+    assert!(
+        !timeout.timed_out(),
+        "missing notification for track {track}"
+    );
+    let current = snapshots
+        .iter()
+        .rev()
+        .find(|s| s.track == track && s.output_rate == rate)
+        .unwrap();
+    assert_eq!(
+        (current.file_rate, current.source_rate, current.read_rate),
+        (rate, rate, rate)
+    );
+    assert_eq!(
+        (current.file_bits, current.source_bits, current.output_bits),
+        (bits, bits, bits)
+    );
+    assert_eq!(current.read_channels, 2);
+    assert_eq!(current.stream_id, rate + 10);
+    assert_eq!(current.stream_effect, 1);
+    snapshots.clear();
+}
+
+#[test]
+fn manual_skip_invalidates_old_stream_and_emits_new_format_without_polling() {
+    let _fixture = Fixture::start();
+    wav(0, 44_100, 16);
+    wav(1, 96_000, 24);
+    qy_play(1, 2, 0);
+    expect_event(0, 44_100, 16);
+    qy_command(3, 0);
+    let now = snapshot();
+    assert_eq!(now.track, 1);
+    assert_ne!(now.output_rate, 44_100);
+    expect_event(1, 96_000, 24);
+    qy_command(2, 0);
+    assert_eq!(snapshot().track, 0);
+    expect_event(0, 44_100, 16);
+    qy_command(6, 0);
+    for i in 0..2 {
+        std::fs::remove_file(test_path(i)).unwrap();
+    }
+}
+
+#[test]
+fn automatic_boundary_preserves_each_byte_and_reopens_for_rate_change() {
+    let _fixture = Fixture::start();
+    wav(0, 44_100, 16);
+    wav(1, 44_100, 16);
+    wav(2, 96_000, 24);
+    qy_play(7, 3, 0);
+    pump_until(2000, |s| s.track == 1 && s.playing > 0);
+    pump_until(2000, |s| s.track == 2 && s.output_rate == 96000);
+    pump_until(2000, |s| s.running == 0);
+    let streams = std::mem::take(&mut DRIVER.lock().unwrap().streams);
+    assert_eq!(streams.len(), 2);
+    let raw = |i| std::fs::read(test_path(i)).unwrap()[44..].to_vec();
+    assert!(streams[0].1 == [raw(0), raw(1)].concat());
+    assert!(streams[1].1 == raw(2));
+}
+
+#[test]
+fn missing_next_file_does_not_block_the_following_song() {
+    let _fixture = Fixture::start();
+    wav(0, 44_100, 16);
+    wav(2, 44_100, 16);
+    qy_play(8, 3, 0);
+    let valid = pump_until(1500, |s| s.track == 2 && s.playing > 0);
+    assert_eq!(valid.skipped, 1);
+}
+
+#[test]
+fn stale_timestamp_after_last_valid_write_does_not_kill_the_queue() {
+    let _fixture = Fixture::start();
+    let before = snapshot().estimated_drains;
+    DRIVER.lock().unwrap().stale_clock = true;
+    wav(0, 44_100, 16);
+    wav(1, 96_000, 24);
+    qy_play(9, 2, 0);
+    pump_until(1800, |s| {
+        s.track == 1 && s.output_rate == 96000 && s.playing > 0
+    });
+    assert_eq!(snapshot().estimated_drains, before + 1);
+    assert_eq!(DRIVER.lock().unwrap().streams[0].1.len(), 44100 * 4);
+}
+
+#[test]
+fn shuffled_round_keeps_the_selected_song_and_follows_the_actual_audio() {
+    let _fixture = Fixture::start();
+    for i in 0..3 {
+        wav(i, 44_100, 16);
+    }
+    qy_command(5, 3);
+    qy_play(10, 3, 1);
+    let first = pump_until(1800, |s| s.playing > 0);
+    assert_eq!((first.track, first.mode), (1, 3));
+    let second = pump_until(1800, |s| s.playing > 0 && s.track != 1);
+    let last = pump_until(1800, |s| {
+        s.playing > 0 && s.track != 1 && s.track != second.track
+    });
+    let next = pump_until(1800, |s| s.playing > 0 && s.track != last.track);
+    let streams = std::mem::take(&mut DRIVER.lock().unwrap().streams);
+    let expected = [1, second.track, last.track].map(|track| 0x21 + track as u8);
+    let indices: Vec<_> = streams[0].1.chunks(4 * 44100).map(|c| c[0]).collect();
+    assert_eq!(indices, expected);
+    qy_command(2, 0);
+    assert_eq!(snapshot().track, last.track);
+    qy_command(3, 0);
+    assert_eq!(snapshot().track, next.track);
+}
+
+#[test]
+fn repeat_reopens_same_track_then_manual_skip_changes_it() {
+    let _fixture = Fixture::start();
+    wav(0, 44100, 16);
+    wav(1, 48000, 16);
+    qy_command(5, 1);
+    qy_play(11, 2, 1);
+    let second = pump_until(1800, |s| {
+        s.playing > 0 && DRIVER.lock().unwrap().streams.len() == 2
+    });
+    assert_eq!(
+        (second.track, second.mode, second.output_rate),
+        (1, 1, 48000)
+    );
+    qy_command(3, 0);
+    pump_until(1000, |s| s.track == 0 && s.output_rate == 44100);
+}
+
+#[test]
+fn flac_mp3_flac_auto_advance_reopens_for_encoding_and_rate() {
+    let _fixture = Fixture::start();
+    for (index, rate, bits, codec, format) in [
+        (0, 44100, 16, "flac", "flac"),
+        (1, 44100, 16, "libmp3lame", "mp3"),
+        (2, 96000, 24, "flac", "flac"),
+    ] {
+        wav(index, rate, bits);
+        let input = test_path(index);
+        let target = input.with_extension(format);
+        assert!(
+            std::process::Command::new("ffmpeg")
+                .args(["-nostdin", "-y", "-v", "error", "-i"])
+                .arg(&input)
+                .args(["-codec:a", codec])
+                .arg(&target)
+                .status()
+                .unwrap()
+                .success()
+        );
+        std::fs::rename(target, input).unwrap();
+    }
+    qy_play(12, 3, 0);
+    pump_until(1800, |s| {
+        s.playing > 0 && s.track == 0 && s.output_bits == 16 && s.integrity == 3
+    });
+    pump_until(1800, |s| {
+        s.playing > 0 && s.track == 1 && s.lossy == 1 && s.output_float == 1
+    });
+    pump_until(1800, |s| {
+        s.playing > 0
+            && s.track == 2
+            && s.source_rate == 96000
+            && s.read_rate == 96000
+            && s.integrity == 3
+    });
+    let end = pump_until(1800, |s| s.running == 0);
+    assert_eq!((end.skipped, end.underruns), (0, 0.0));
+    let streams = std::mem::take(&mut DRIVER.lock().unwrap().streams);
+    assert_eq!(streams.len(), 3);
+    assert_eq!(streams[0].1.len(), 44100 * 4);
+    assert_eq!(streams[1].1.len(), 44100 * 8);
+    assert_eq!(streams[2].1.len(), 96000 * 6);
+    assert!(streams[0].1.iter().all(|&b| b == 0x21));
+    assert!(streams[2].1.iter().all(|&b| b == 0x23));
+}
+
+#[test]
+fn switching_mode_while_paused_preserves_the_selected_song_and_its_position() {
+    let _fixture = Fixture::start();
+    wav(0, 44100, 16);
+    wav(1, 44100, 16);
+    qy_play(17, 2, 0);
+    pump_until(900, |s| s.playing > 0);
+    qy_command(4, 350);
+    pump_until(1000, |s| s.position_ms >= 340.0 && s.playing > 0);
+    qy_command(0, 0);
+    pump_until(600, |s| s.playing == 0);
+    qy_command(5, 1);
+    let paused = pump_until(900, |s| {
+        s.mode == 1 && s.track == 0 && s.position_ms >= 340.0 && s.output_rate == 0
+    });
+    assert_eq!(paused.playing, 0);
+    std::thread::sleep(Duration::from_millis(80));
+    assert_eq!(snapshot().running, 1);
+    assert!(!DRIVER.lock().unwrap().running);
+    qy_command(4, 650);
+    assert!((snapshot().position_ms - 650.).abs() < 1.);
+    qy_command(1, 0);
+    pump_until(900, |s| s.playing > 0 && s.position_ms >= 640.0);
+}
+
+#[test]
+fn seeking_does_not_label_partial_flac_as_verified() {
+    let _fixture = Fixture::start();
+    wav(0, 44100, 16);
+    let input = test_path(0);
+    let target = input.with_extension("flac");
+    assert!(
+        std::process::Command::new("ffmpeg")
+            .args(["-nostdin", "-y", "-v", "error", "-i"])
+            .arg(&input)
+            .args(["-codec:a", "flac"])
+            .arg(&target)
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::rename(target, input).unwrap();
+    qy_play(18, 1, 0);
+    pump_until(1500, |s| s.integrity == 3 && s.playing > 0);
+    qy_command(4, 500);
+    pump_until(1500, |s| s.integrity == 5 && s.position_ms >= 495.);
+    let end = pump_until(1400, |s| s.running == 0);
+    assert_eq!(end.integrity, 5);
+}

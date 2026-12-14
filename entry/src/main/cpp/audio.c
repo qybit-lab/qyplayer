@@ -1,0 +1,136 @@
+#include <stdint.h>
+#include <time.h>
+#include <ohaudio/native_audiorenderer.h>
+#include <ohaudio/native_audiostreambuilder.h>
+
+extern int32_t qy_oh_write(const void *cookie, void *buffer, int32_t bytes);
+extern void qy_oh_interrupt(const void *cookie, int32_t hint);
+extern void qy_oh_error(const void *cookie, int32_t error);
+
+static int32_t write_audio(OH_AudioRenderer *renderer, void *cookie, void *data, int32_t bytes)
+{
+    (void)renderer;
+    return qy_oh_write(cookie, data, bytes);
+}
+
+static void interrupt_audio(OH_AudioRenderer *renderer, void *cookie, OH_AudioInterrupt_ForceType force,
+    OH_AudioInterrupt_Hint hint)
+{
+    (void)renderer;
+    (void)force;
+    qy_oh_interrupt(cookie, hint);
+}
+
+static void error_audio(OH_AudioRenderer *renderer, void *cookie, OH_AudioStream_Result error)
+{
+    (void)renderer;
+    qy_oh_error(cookie, error);
+}
+
+int32_t qy_oh_open(int32_t rate, int32_t channels, int32_t sample, void *cookie, OH_AudioRenderer **renderer,
+    int32_t *accepted_rate, int32_t *accepted_channels, int32_t *accepted_sample, uint32_t *stream_id)
+{
+    const OH_AudioStream_SampleFormat formats[] = {
+        AUDIOSTREAM_SAMPLE_U8, AUDIOSTREAM_SAMPLE_S16LE, AUDIOSTREAM_SAMPLE_S24LE,
+        AUDIOSTREAM_SAMPLE_S32LE, AUDIOSTREAM_SAMPLE_F32LE,
+    };
+    if (sample < 1 || sample >= (int32_t)(sizeof(formats) / sizeof(formats[0])) || rate <= 0) {
+        return AUDIOSTREAM_ERROR_INVALID_PARAM;
+    }
+
+    OH_AudioStreamBuilder *builder = NULL;
+    OH_AudioStream_Result result = OH_AudioStreamBuilder_Create(&builder, AUDIOSTREAM_TYPE_RENDERER);
+    if (result != AUDIOSTREAM_SUCCESS) { return result; }
+    if (result == AUDIOSTREAM_SUCCESS) { result = OH_AudioStreamBuilder_SetSamplingRate(builder, rate); }
+    if (result == AUDIOSTREAM_SUCCESS) { result = OH_AudioStreamBuilder_SetChannelCount(builder, channels); }
+    if (result == AUDIOSTREAM_SUCCESS) { result = OH_AudioStreamBuilder_SetSampleFormat(builder, formats[sample]); }
+    if (result == AUDIOSTREAM_SUCCESS) { result = OH_AudioStreamBuilder_SetEncodingType(builder, AUDIOSTREAM_ENCODING_TYPE_RAW); }
+    if (result == AUDIOSTREAM_SUCCESS) { result = OH_AudioStreamBuilder_SetLatencyMode(builder, AUDIOSTREAM_LATENCY_MODE_NORMAL); }
+    if (result == AUDIOSTREAM_SUCCESS) { result = OH_AudioStreamBuilder_SetRendererInfo(builder, AUDIOSTREAM_USAGE_MUSIC); }
+    if (result == AUDIOSTREAM_SUCCESS) { result = OH_AudioStreamBuilder_SetRendererWriteDataCallbackAdvanced(builder, write_audio, cookie); }
+    if (result == AUDIOSTREAM_SUCCESS) { result = OH_AudioStreamBuilder_SetRendererInterruptCallback(builder, interrupt_audio, cookie); }
+    if (result == AUDIOSTREAM_SUCCESS) { result = OH_AudioStreamBuilder_SetRendererErrorCallback(builder, error_audio, cookie); }
+    if (result == AUDIOSTREAM_SUCCESS) { result = OH_AudioStreamBuilder_GenerateRenderer(builder, renderer); }
+    OH_AudioStreamBuilder_Destroy(builder);
+    if (result != AUDIOSTREAM_SUCCESS) { return result; }
+
+    // An unavailable stream ID only affects route reporting.
+    if (OH_AudioRenderer_GetStreamId(*renderer, stream_id) != AUDIOSTREAM_SUCCESS) {
+        *stream_id = 0;
+    }
+    OH_AudioStream_SampleFormat applied;
+    result = OH_AudioRenderer_GetSampleFormat(*renderer, &applied);
+    if (result == AUDIOSTREAM_SUCCESS) {
+        *accepted_sample = applied;
+        result = OH_AudioRenderer_GetSamplingRate(*renderer, accepted_rate);
+    }
+    if (result == AUDIOSTREAM_SUCCESS) {
+        result = OH_AudioRenderer_GetChannelCount(*renderer, accepted_channels);
+    }
+    return result;
+}
+
+// A per-stream preference only. Never change the phone's global sound settings.
+// Report what the renderer actually returned even if the request was refused.
+uint32_t qy_oh_disable_effects(OH_AudioRenderer *renderer)
+{
+    OH_AudioStream_AudioEffectMode mode;
+    (void)OH_AudioRenderer_SetEffectMode(renderer, EFFECT_NONE);
+    if (OH_AudioRenderer_GetEffectMode(renderer, &mode) != AUDIOSTREAM_SUCCESS) { return 0; }
+    if (mode == EFFECT_NONE) { return 1; }
+    return mode == EFFECT_DEFAULT ? 2 : 0;
+}
+
+int32_t qy_oh_start(OH_AudioRenderer *renderer)
+{
+    return OH_AudioRenderer_Start(renderer);
+}
+
+int32_t qy_oh_pause(OH_AudioRenderer *renderer)
+{
+    OH_AudioStream_State state;
+    OH_AudioStream_Result result = OH_AudioRenderer_GetCurrentState(renderer, &state);
+    if (result != AUDIOSTREAM_SUCCESS || state != AUDIOSTREAM_STATE_RUNNING) { return result; }
+    result = OH_AudioRenderer_Pause(renderer);
+    // A forced system interruption can pause the stream after the state query.
+    if (result != AUDIOSTREAM_SUCCESS &&
+        OH_AudioRenderer_GetCurrentState(renderer, &state) == AUDIOSTREAM_SUCCESS &&
+        state == AUDIOSTREAM_STATE_PAUSED) {
+        return AUDIOSTREAM_SUCCESS;
+    }
+    return result;
+}
+
+int64_t qy_oh_position(OH_AudioRenderer *renderer)
+{
+    int64_t frames = 0;
+    int64_t time = 0;
+    return OH_AudioRenderer_GetAudioTimestampInfo(renderer, &frames, &time) == AUDIOSTREAM_SUCCESS ? frames : -1;
+}
+
+// Only called once per drain on the stream worker. Account for callback buffering
+// in addition to the route's estimate, which excludes live buffer occupancy.
+int32_t qy_oh_tail_wait_ms(OH_AudioRenderer *renderer, int32_t rate)
+{
+    int32_t latency = 0;
+    if (OH_AudioRenderer_GetLatency(renderer, AUDIOSTREAM_LATENCY_TYPE_ALL, &latency) != AUDIOSTREAM_SUCCESS ||
+        latency < 0 || latency > 3000) {
+        latency = 500;
+    }
+    int32_t frames = 0;
+    if (rate <= 0 || OH_AudioRenderer_GetFrameSizeInCallback(renderer, &frames) != AUDIOSTREAM_SUCCESS ||
+        frames <= 0 || frames > rate) {
+        return latency + 350;
+    }
+    return latency + 200 + (int32_t)((3000LL * frames + rate - 1) / rate);
+}
+
+int32_t qy_oh_close(OH_AudioRenderer *renderer)
+{
+    OH_AudioStream_State state;
+    if (OH_AudioRenderer_GetCurrentState(renderer, &state) == AUDIOSTREAM_SUCCESS &&
+        (state == AUDIOSTREAM_STATE_RUNNING || state == AUDIOSTREAM_STATE_PAUSED)) {
+        OH_AudioRenderer_Stop(renderer);
+    }
+    return OH_AudioRenderer_Release(renderer);
+}

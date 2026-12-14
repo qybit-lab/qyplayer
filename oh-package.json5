@@ -1,0 +1,7 @@
+{
+  "modelVersion": "26.0.1",
+  "name": "qybit-harmony",
+  "version": "0.2.2",
+  "description": "QyBit HarmonyOS local music player",
+  "dependencies": {}
+}

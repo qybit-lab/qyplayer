@@ -1,0 +1,558 @@
+//! OHAudio pull backend. The audio-service callback is the sole queue consumer.
+use std::cell::UnsafeCell;
+use std::ffi::c_void;
+use std::ptr::{NonNull, null_mut};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering::*};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use qy_core::{DeviceFormat, SampleEncoding, SourceFormat};
+use qy_pcm_format::{queue::Watermark, ring::FrameConsumer};
+use qy_player::backend::{Backend, PendingStream, RunningStream};
+use qy_player::render::{
+    ApiError, ApiOp, ErrorCode, MAX_UNDERRUN_RECORDS, PriorityRecord, RenderControl, RenderEnd,
+    RenderReport,
+};
+use qy_player::report::{AppliedParams, AttemptRecord, Negotiation, OpenFailure, Submission};
+
+use crate::{format::candidates, player::Shared};
+
+unsafe extern "C" {
+    fn qy_oh_open(
+        rate: i32,
+        channels: i32,
+        sample: i32,
+        cookie: *mut c_void,
+        renderer: *mut *mut c_void,
+        rate_read: *mut i32,
+        channels_read: *mut i32,
+        sample_read: *mut i32,
+        stream_id: *mut u32,
+    ) -> i32;
+    fn qy_oh_disable_effects(renderer: *mut c_void) -> u32;
+    fn qy_oh_start(renderer: *mut c_void) -> i32;
+    fn qy_oh_pause(renderer: *mut c_void) -> i32;
+    fn qy_oh_position(renderer: *mut c_void) -> i64;
+    fn qy_oh_tail_wait_ms(renderer: *mut c_void, rate: i32) -> i32;
+    fn qy_oh_close(renderer: *mut c_void) -> i32;
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Readback {
+    pub rate: u32,
+    pub channels: u32,
+    pub sample: u32,
+    pub stream_id: u32,
+    pub stream_effect: u32,
+}
+
+pub(crate) struct Output(pub Arc<Shared>);
+
+#[derive(Clone, Debug)]
+pub(crate) struct Attempt {
+    format: DeviceFormat,
+    result: i32,
+}
+
+impl AttemptRecord for Attempt {
+    fn requested(&self) -> DeviceFormat {
+        self.format
+    }
+    fn describe(&self) -> String {
+        format!("OHAudio {}", self.result)
+    }
+    fn applied(&self) -> Option<AppliedParams> {
+        (self.result == 0).then_some(AppliedParams {
+            format: Some(self.format),
+            buffer_frames: None,
+            period_frames: None,
+            note: Some("OHAudio renderer stream parameters only"),
+        })
+    }
+}
+
+pub(crate) struct Pending {
+    renderer: Option<NonNull<c_void>>,
+    callback: Box<Callback>,
+    negotiation: Negotiation<Attempt>,
+    format: DeviceFormat,
+    shared: Arc<Shared>,
+}
+
+// The renderer handle is moved from its builder to one owning worker thread.
+unsafe impl Send for Pending {}
+
+struct Callback {
+    data: UnsafeCell<Option<AudioData>>,
+    frame_bytes: usize,
+    interrupt: AtomicI32,
+    error: AtomicI32,
+    last_media_frame: AtomicU64,
+    packets: AtomicU64,
+    queued: AtomicU64,
+}
+
+// data is installed before start, owned by the serial OHAudio writer until
+// release returns, then consumed by the worker. Other callbacks use atomics.
+unsafe impl Sync for Callback {}
+
+struct AudioData {
+    consumer: FrameConsumer,
+    ctl: Arc<RenderControl>,
+}
+
+fn sample_enum(format: DeviceFormat) -> i32 {
+    if format.encoding() == SampleEncoding::Float32 {
+        return 4;
+    }
+    match format.container_bits() {
+        16 => 1,
+        24 => 2,
+        _ => 3,
+    }
+}
+
+impl Backend for Output {
+    type Attempt = Attempt;
+    type Pending = Pending;
+
+    fn open(&mut self, source: &SourceFormat) -> Result<Pending, OpenFailure<Attempt>> {
+        let mut negotiation = Negotiation::new(*source);
+        for format in candidates(*source) {
+            let callback = Box::new(Callback {
+                data: UnsafeCell::new(None),
+                frame_bytes: usize::from(format.block_align()),
+                interrupt: AtomicI32::new(0),
+                error: AtomicI32::new(0),
+
+                last_media_frame: AtomicU64::new(0),
+                packets: AtomicU64::new(0),
+                queued: AtomicU64::new(0),
+            });
+            let mut renderer = null_mut();
+            let (mut rate, mut channels, mut sample) = (0, 0, -1);
+            let mut stream_id = 0;
+            let requested_rate = format.sample_rate() as i32;
+            let requested_channels = i32::from(format.channels());
+            let requested_sample = sample_enum(format);
+            // The callback context points to its stable allocation until release.
+            let mut result = unsafe {
+                qy_oh_open(
+                    requested_rate,
+                    requested_channels,
+                    requested_sample,
+                    (&*callback as *const Callback).cast_mut().cast(),
+                    &mut renderer,
+                    &mut rate,
+                    &mut channels,
+                    &mut sample,
+                    &mut stream_id,
+                )
+            };
+            if result == 0
+                && (rate != requested_rate
+                    || channels != requested_channels
+                    || sample != requested_sample)
+            {
+                result = -100;
+            }
+            negotiation.attempts.push(Attempt { format, result });
+            if let Some(renderer) = NonNull::new(renderer) {
+                if result == 0 {
+                    // Stream effect mode is independent of system mixing and device DSP.
+                    let stream_effect = unsafe { qy_oh_disable_effects(renderer.as_ptr()) };
+                    // Keep the successful OHAudio getter values separate from the request.
+                    if let Ok(mut current) = self.0.readback.lock() {
+                        *current = Some(Readback {
+                            rate: rate as u32,
+                            channels: channels as u32,
+                            sample: sample as u32,
+                            stream_id,
+                            stream_effect,
+                        });
+                    }
+                    negotiation.chosen = Some(negotiation.attempts.len() - 1);
+                    return Ok(Pending {
+                        renderer: Some(renderer),
+                        callback,
+                        negotiation,
+                        format,
+                        shared: self.0.clone(),
+                    });
+                }
+                if unsafe { qy_oh_close(renderer.as_ptr()) } != 0 {
+                    // On failed release the system may still hold the callback pointer.
+                    Box::leak(callback);
+                }
+            }
+        }
+        let message = if negotiation.attempts.is_empty() {
+            "OHAudio 不支持此声道布局或 PCM 编码".into()
+        } else {
+            format!(
+                "OHAudio 无法按原采样率 {} Hz 和原精度打开音频流（{}）",
+                source.sample_rate(),
+                negotiation
+                    .attempts
+                    .iter()
+                    .map(Attempt::describe)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
+        self.0.lock().error = message.clone();
+        Err(OpenFailure {
+            negotiation,
+            message,
+        })
+    }
+}
+
+impl PendingStream for Pending {
+    type Attempt = Attempt;
+    type Running = Running;
+
+    fn format(&self) -> DeviceFormat {
+        self.format
+    }
+    fn negotiation(&self) -> &Negotiation<Attempt> {
+        &self.negotiation
+    }
+    fn submission(&self) -> Submission {
+        Submission::ShortWrite {
+            buffer_frames: None,
+        }
+    }
+    fn start(mut self, consumer: FrameConsumer, ctl: Arc<RenderControl>) -> Running {
+        *self.callback.data.get_mut() = Some(AudioData {
+            consumer,
+            ctl: ctl.clone(),
+        });
+        let worker = thread::spawn(move || self.run(ctl));
+        Running(worker)
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if let Some(renderer) = self.renderer.take()
+            && unsafe { qy_oh_close(renderer.as_ptr()) } != 0
+        {
+            self.retain_failed_callback();
+        }
+    }
+}
+
+pub(crate) struct Running(JoinHandle<(Option<FrameConsumer>, RenderReport)>);
+
+impl RunningStream for Running {
+    fn is_finished(&self) -> bool {
+        self.0.is_finished()
+    }
+    fn join(self) -> (Option<FrameConsumer>, Option<RenderReport>) {
+        self.0
+            .join()
+            .map_or((None, None), |(consumer, report)| (consumer, Some(report)))
+    }
+}
+
+impl Pending {
+    fn run(mut self, ctl: Arc<RenderControl>) -> (Option<FrameConsumer>, RenderReport) {
+        let Some(renderer) = self.renderer.take() else {
+            unreachable!("unopened OHAudio stream");
+        };
+        let renderer = renderer.as_ptr();
+        let mut end = self.render(&ctl, renderer);
+        let close = unsafe { qy_oh_close(renderer) };
+        let consumer = if close == 0 {
+            self.callback
+                .data
+                .get_mut()
+                .take()
+                .map(|data| data.consumer)
+        } else {
+            end = api_error(ApiOp::Stop, close);
+            None
+        };
+        let stats = RenderReport {
+            priority: PriorityRecord {
+                label: "OHAudio",
+                registered: Ok(()),
+                reverted: None,
+            },
+            end,
+            packets: self.callback.packets.load(Acquire),
+            valid_frames: ctl.valid_frames.load(Acquire),
+            tail_fill_frames: 0,
+            drain_frames: 0,
+            paused_frames: 0,
+            underrun_frames: ctl.underrun_frames.load(Acquire),
+            underrun_events: ctl.underrun_events.load(Acquire),
+            underruns: [None; MAX_UNDERRUN_RECORDS],
+            watermark: Watermark::new(0, 0),
+        };
+        if close != 0 {
+            self.retain_failed_callback();
+        }
+        self.shared.queued.store(0, Release);
+        ctl.ended.store(true, Release);
+        if let Some(producer) = &ctl.producer {
+            producer.unpark();
+        }
+        (consumer, stats)
+    }
+
+    fn retain_failed_callback(&mut self) {
+        self.shared.lock().error = "OHAudio 释放失败".into();
+        // Preserve the context if the system did not relinquish its callback.
+        let old = std::mem::replace(
+            &mut self.callback,
+            Box::new(Callback {
+                data: UnsafeCell::new(None),
+                frame_bytes: 0,
+                interrupt: AtomicI32::new(0),
+                error: AtomicI32::new(0),
+
+                last_media_frame: AtomicU64::new(0),
+                packets: AtomicU64::new(0),
+                queued: AtomicU64::new(0),
+            }),
+        );
+        Box::leak(old);
+    }
+
+    fn render(&mut self, ctl: &RenderControl, renderer: *mut c_void) -> RenderEnd {
+        let mut playing = false;
+        let mut drain = None;
+
+        loop {
+            if ctl.stop.load(Acquire) {
+                return RenderEnd::Stopped;
+            }
+            let error = self.callback.error.load(Acquire);
+            if error != 0 {
+                return api_error(ApiOp::Write, error);
+            }
+            match self.callback.interrupt.swap(0, AcqRel) {
+                1 => self.shared.on_resume_hint(),
+                2 => self.shared.on_interrupt(false),
+                3 => self.shared.on_interrupt(true),
+                _ => {}
+            }
+            let want_play = !ctl.pause.load(Acquire) && !self.shared.focus_lost.load(Acquire);
+            if want_play != playing {
+                let result = unsafe {
+                    if want_play {
+                        qy_oh_start(renderer)
+                    } else {
+                        qy_oh_pause(renderer)
+                    }
+                };
+                if result != 0 {
+                    return api_error(if want_play { ApiOp::Start } else { ApiOp::Wait }, result);
+                }
+                playing = want_play;
+                drain = None;
+            }
+            self.shared
+                .queued
+                .store(self.callback.queued.load(Relaxed), Relaxed);
+            if playing
+                && ctl.eof.load(Acquire)
+                && ctl.valid_frames.load(Acquire) >= ctl.pushed_frames.load(Acquire)
+            {
+                let now = Instant::now();
+                let last = self.callback.last_media_frame.load(Acquire);
+                let position = unsafe { qy_oh_position(renderer) };
+                if last == 0 || (position >= 0 && position as u64 >= last) {
+                    return RenderEnd::Drained;
+                }
+                // OHAudio may reset its presentation counter on rerouting or
+                // stop advancing it after a short write. Only start a grace
+                // period *after* EOF and every valid frame left the queue.
+                let until = drain.get_or_insert_with(|| {
+                    let ms =
+                        unsafe { qy_oh_tail_wait_ms(renderer, self.format.sample_rate() as i32) };
+                    now + Duration::from_millis(ms.clamp(400, 4000) as u64)
+                });
+                if now >= *until {
+                    self.shared.estimated_drains.fetch_add(1, Relaxed);
+                    return RenderEnd::Drained;
+                }
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+}
+
+fn api_error(op: ApiOp, code: i32) -> RenderEnd {
+    RenderEnd::Error(ApiError {
+        op,
+        code: ErrorCode::Errno(code),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn qy_oh_write(cookie: *const c_void, buffer: *mut u8, bytes: i32) -> i32 {
+    if buffer.is_null() || bytes <= 0 {
+        return 0;
+    }
+    // OHAudio lends a writable buffer and invokes this data callback serially.
+    let callback = unsafe { &*cookie.cast::<Callback>() };
+    let Some(data) = (unsafe { &mut *callback.data.get() }).as_mut() else {
+        return 0;
+    };
+    let ctl = &data.ctl;
+    if ctl.stop.load(Acquire)
+        || ctl.pause.load(Acquire)
+        || matches!(callback.interrupt.load(Acquire), 2 | 3)
+    {
+        return 0;
+    }
+    let out = unsafe { std::slice::from_raw_parts_mut(buffer, bytes as usize) };
+    let frame_bytes = callback.frame_bytes;
+    let full = out.len() / frame_bytes;
+    let len = full * frame_bytes;
+    if full == 0 {
+        return 0;
+    }
+    let eof = ctl.eof.load(Acquire);
+    match data.consumer.pop_frames(&mut out[..len]) {
+        Ok(got) => {
+            let queued = data.consumer.available_frames();
+            callback.queued.store(queued as u64, Relaxed);
+            ctl.space_freed(queued);
+            // Advanced callbacks accept short writes. Never report synthesized
+            // silence as valid media, even on shortage or a racing EOF.
+            if !eof && got < full {
+                ctl.underrun_events.fetch_add(1, Relaxed);
+                ctl.underrun_frames.fetch_add((full - got) as u64, Relaxed);
+            }
+            if got != 0 {
+                callback.packets.fetch_add(1, Relaxed);
+                callback.last_media_frame.fetch_add(got as u64, Release);
+                ctl.valid_frames.fetch_add(got as u64, Release);
+            }
+            (got * frame_bytes) as i32
+        }
+        Err(_) => {
+            callback.error.store(-101, Release);
+            0
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn qy_oh_interrupt(cookie: *const c_void, hint: i32) {
+    // OHAudio keeps this context alive through the last event callback.
+    let callback = unsafe { &*cookie.cast::<Callback>() };
+    if matches!(hint, 1..=3) {
+        callback.interrupt.store(hint, Release);
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn qy_oh_error(cookie: *const c_void, error: i32) {
+    let callback = unsafe { &*cookie.cast::<Callback>() };
+    callback
+        .error
+        .store(if error == 0 { -102 } else { error }, Release);
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use qy_pcm_format::pack::Pcm;
+    use qy_pcm_format::ring::{FrameProducer, frame_ring, reconfigure_for};
+
+    fn setup(format: &DeviceFormat) -> (FrameProducer, Callback, Arc<RenderControl>) {
+        let (mut producer, mut consumer) = frame_ring(4096);
+        reconfigure_for(&mut producer, &mut consumer, format, 1, 1).unwrap();
+        let ctl = Arc::new(RenderControl::default());
+        let callback = Callback {
+            data: UnsafeCell::new(Some(AudioData {
+                consumer,
+                ctl: ctl.clone(),
+            })),
+            frame_bytes: usize::from(format.block_align()),
+            interrupt: AtomicI32::new(0),
+            error: AtomicI32::new(0),
+
+            last_media_frame: AtomicU64::new(0),
+            packets: AtomicU64::new(0),
+            queued: AtomicU64::new(0),
+        };
+        (producer, callback, ctl)
+    }
+
+    // Compare the actual write callback's bytes with the original interleaved
+    // S32LE fixture, truncating only the known zero padding in the reference.
+    pub(crate) fn check_lossless_write(src: SourceFormat, decoded: &[i32], reference: &[i32]) {
+        let outputs: Vec<_> = candidates(src).collect();
+        assert_eq!(outputs.len(), if src.bits() == 16 { 3 } else { 2 });
+        for format in outputs {
+            assert_eq!(format.sample_rate(), src.sample_rate());
+            assert!(format.container_bits() >= src.bits());
+            let (mut producer, callback, ctl) = setup(&format);
+            let cookie = (&callback as *const Callback).cast();
+            let stride = callback.frame_bytes;
+            let width = stride / 2;
+            let mut scratch = [0; 4096];
+            let mut buffer = vec![0; 137 * stride];
+            let mut written = 0;
+            let mut queued = 0;
+            // Non-multiple block sizes force wraparound and a short final write.
+            loop {
+                if queued < decoded.len() {
+                    let pcm = Pcm::exact(&decoded[queued..], src).unwrap();
+                    queued += 2 * producer.pack_push(&pcm, &format, &mut scratch).unwrap();
+                }
+                ctl.eof.store(queued == decoded.len(), Release);
+                let got = qy_oh_write(cookie, buffer.as_mut_ptr(), buffer.len() as i32) as usize;
+                if got == 0 {
+                    break;
+                }
+                assert_eq!(got % stride, 0);
+                for sample in buffer[..got].chunks_exact(width) {
+                    let expected = reference[written].to_le_bytes();
+                    assert_eq!(
+                        sample,
+                        &expected[4 - width..],
+                        "{format:?} sample {written}"
+                    );
+                    written += 1;
+                }
+            }
+            assert_eq!(written, reference.len());
+            assert_eq!(ctl.underrun_events.load(Acquire), 0);
+            assert_eq!(ctl.valid_frames.load(Acquire), (written / 2) as u64);
+        }
+    }
+
+    #[test]
+    fn write_callback_counts_missing_audio_and_submits_the_eof_tail_once() {
+        let src = SourceFormat::new(48_000, 2, 24).unwrap();
+        let (mut producer, callback, ctl) = setup(&candidates(src).next().unwrap());
+        let cookie = (&callback as *const Callback).cast();
+        let mut buffer = [99_u8; 12];
+
+        producer.push_frames(&[3; 6]).unwrap();
+        ctl.pause.store(true, Release);
+        assert_eq!(qy_oh_write(cookie, buffer.as_mut_ptr(), 12), 0);
+        ctl.pause.store(false, Release);
+        assert_eq!(qy_oh_write(cookie, buffer.as_mut_ptr(), 12), 6);
+        assert_eq!(buffer, [3, 3, 3, 3, 3, 3, 99, 99, 99, 99, 99, 99]);
+        assert_eq!(ctl.underrun_events.load(Acquire), 1);
+        assert_eq!(ctl.underrun_frames.load(Acquire), 1);
+
+        producer.push_frames(&[7; 6]).unwrap();
+        ctl.eof.store(true, Release);
+        assert_eq!(qy_oh_write(cookie, buffer.as_mut_ptr(), 12), 6);
+        assert_eq!(&buffer[..6], &[7; 6]);
+        assert_eq!(qy_oh_write(cookie, buffer.as_mut_ptr(), 12), 0);
+        assert_eq!(ctl.valid_frames.load(Acquire), 2);
+        assert_eq!(ctl.underrun_events.load(Acquire), 1);
+        assert_eq!(callback.last_media_frame.load(Acquire), 2);
+    }
+}

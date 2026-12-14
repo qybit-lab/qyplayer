@@ -1,0 +1,425 @@
+import { Route } from './Route';
+import { common, wantAgent, WantAgent } from '@kit.AbilityKit';
+import { avSession } from '@kit.AVSessionKit';
+import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
+import { fileIo as fs, picker } from '@kit.CoreFileKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import * as native from 'libqy.so';
+import { NativeStatus } from 'libqy.so';
+import { Library, readDetails, Track, TrackDetails } from './Library';
+
+export enum Command {
+  Pause = 0,
+  Resume = 1,
+  Previous = 2,
+  Next = 3,
+  Seek = 4,
+  SetMode = 5,
+  Stop = 6,
+  Visual = 7
+}
+
+export enum PlayMode {
+  Sequence = 0,
+  Single = 1,
+  Shuffle = 3
+}
+
+export function modeName(mode: number): string {
+  if (mode === PlayMode.Shuffle) { return '随机播放'; }
+  if (mode === PlayMode.Single) { return '单曲重复'; }
+  return '顺序播放';
+}
+
+export function nextMode(mode: number): PlayMode {
+  if (mode === PlayMode.Sequence) { return PlayMode.Shuffle; }
+  if (mode === PlayMode.Shuffle) { return PlayMode.Single; }
+  return PlayMode.Sequence;
+}
+
+function systemMode(mode: number): avSession.LoopMode {
+  if (mode === PlayMode.Single) { return avSession.LoopMode.LOOP_MODE_SINGLE; }
+  if (mode === PlayMode.Shuffle) { return avSession.LoopMode.LOOP_MODE_SHUFFLE; }
+  return avSession.LoopMode.LOOP_MODE_SEQUENCE;
+}
+
+export function integrityLabel(result: number): string {
+  if (result === 1) { return '文件未提供 MD5'; }
+  if (result === 2) { return '整曲校验中'; }
+  if (result === 3) { return 'PCM 与文件 MD5 一致'; }
+  if (result === 4) { return 'PCM 与文件 MD5 不一致'; }
+  if (result === 5) { return '已跳转，未校验整曲'; }
+  return '—';
+}
+
+const DOMAIN: number = 0x0230;
+const TAG: string = 'QyBit';
+
+export function streamEffectLabel(mode: number): string {
+  if (mode === 1) { return '流音效已关闭'; }
+  if (mode === 2) { return '流音效为系统默认'; }
+  return '流音效未确认';
+}
+
+class Playback {
+  private route: Route = new Route();
+  private context?: common.UIAbilityContext;
+  private session?: avSession.AVSession;
+  private launch?: WantAgent;
+  private preparing?: Promise<void>;
+  private timer: number = -1;
+  private listener?: (status: NativeStatus, details?: TrackDetails) => void;
+  private epoch: number = 0;
+  private queues: Map<number, Track[]> = new Map<number, Track[]>();
+  private metadataKey: string = '';
+  private detailRevision: number = 0;
+  private publishedKey: string = '';
+  private details?: TrackDetails;
+  private foreground: boolean = false;
+  private continuous: boolean = false;
+  private taskBusy: boolean = false;
+  private taskWanted: boolean = false;
+  private systemMessage: string = '';
+
+  init(context: common.UIAbilityContext): void {
+    this.context = context;
+    this.route.start();
+    native.setResolver((generation: number, index: number): number => {
+      const track = this.queues.get(generation)?.[index];
+      if (track === undefined) {
+        return -1;
+      }
+      let file: fs.File | undefined;
+      try {
+        file = fs.openSync(track.uri, fs.OpenMode.READ_ONLY);
+        return native.leaseFd(file.fd);
+      } catch (_) {
+        return -1;
+      } finally {
+        if (file !== undefined) {
+          try {
+            fs.closeSync(file);
+          } catch (_) {
+            hilog.error(DOMAIN, TAG, 'Closing an authorized file failed');
+          }
+        }
+      }
+    }, () => {
+      if (this.context !== undefined) {
+        this.tick();
+      }
+    });
+    this.restartTimer();
+  }
+
+  private async prepareSession(): Promise<void> {
+    if (this.preparing === undefined) {
+      this.preparing = this.createSession();
+    }
+    try {
+      await this.preparing;
+    } finally {
+      this.preparing = undefined;
+    }
+  }
+
+  private async createSession(): Promise<void> {
+    const context = this.context;
+    if (context === undefined || this.session !== undefined) {
+      return;
+    }
+    let session: avSession.AVSession | undefined;
+    try {
+      this.launch = await wantAgent.getWantAgent({
+        wants: [{ bundleName: context.abilityInfo.bundleName, abilityName: context.abilityInfo.name }],
+        actionType: wantAgent.OperationType.START_ABILITY,
+        requestCode: 0,
+        actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
+      });
+      session = await avSession.createAVSession(context, 'QyBit', 'audio');
+      session.on('play', () => this.command(Command.Resume));
+      session.on('pause', () => this.command(Command.Pause));
+      session.on('stop', () => this.command(Command.Stop));
+      session.on('playNext', () => this.command(Command.Next));
+      session.on('playPrevious', () => this.command(Command.Previous));
+      session.on('seek', (time: number) => this.command(Command.Seek, time));
+      session.on('setLoopMode', (mode: avSession.LoopMode) => {
+        if (mode === avSession.LoopMode.LOOP_MODE_SINGLE) {
+          this.command(Command.SetMode, PlayMode.Single);
+        } else if (mode === avSession.LoopMode.LOOP_MODE_SHUFFLE) {
+          this.command(Command.SetMode, PlayMode.Shuffle);
+        } else if (mode === avSession.LoopMode.LOOP_MODE_SEQUENCE) {
+          this.command(Command.SetMode, PlayMode.Sequence);
+        }
+      });
+      await session.setLaunchAbility(this.launch);
+      await session.setSupportedLoopModes([avSession.LoopMode.LOOP_MODE_SEQUENCE,
+        avSession.LoopMode.LOOP_MODE_SHUFFLE, avSession.LoopMode.LOOP_MODE_SINGLE]);
+      await session.setMediaCenterControlType(['playPrevious', 'playNext']);
+      await session.activate();
+      if (this.context !== context) {
+        await session.destroy();
+        return;
+      }
+      this.session = session;
+    } catch (error) {
+      try {
+        await session?.destroy();
+      } catch (_) {
+        hilog.warn(DOMAIN, TAG, 'AVSession cleanup failed');
+      }
+      throw new Error('AVSession 初始化失败 ' + (error as Error).message);
+    }
+  }
+
+  observe(listener?: (status: NativeStatus, details?: TrackDetails) => void): void {
+    this.listener = listener;
+    if (listener !== undefined) {
+      listener(native.snapshot(), this.details);
+    }
+  }
+
+  setForeground(value: boolean): void {
+    this.foreground = value;
+    if (value) { this.route.update(native.snapshot().streamId, true); }
+    if (!value) {
+      this.command(Command.Visual, 0);
+    }
+    this.restartTimer();
+  }
+
+  private restartTimer(): void {
+    if (this.timer !== -1) {
+      clearInterval(this.timer);
+      this.timer = -1;
+    }
+    if (this.context !== undefined) {
+      this.timer = setInterval(() => this.tick(), this.foreground ? 100 : 500);
+    }
+  }
+
+  async play(library: Library, track: Track): Promise<void> {
+    const index = library.tracks.indexOf(track);
+    if (index < 0) {
+      return;
+    }
+    const generation = ++this.epoch;
+    this.queues.set(generation, library.tracks);
+    // Do not gate the new track or its file header on AVSession activation.
+    native.play(generation, library.tracks.length, index);
+    this.tick();
+    try {
+      await this.prepareSession();
+    } catch (_) {
+      this.systemMessage = '系统播控初始化失败';
+      hilog.error(DOMAIN, TAG, 'AVSession initialization failed');
+    }
+    if (generation !== this.epoch || this.context === undefined) {
+      this.queues.delete(generation);
+      return;
+    }
+    this.publishedKey = '';
+    this.tick();
+  }
+
+  command(kind: Command, value: number = 0): void {
+    native.command(kind, Math.max(0, Math.min(4294967295, Math.round(value))));
+    if (kind !== Command.Visual && this.context !== undefined) {
+      this.tick();
+    }
+  }
+
+  queue(status: NativeStatus): Track[] {
+    return this.queues.get(status.generation) ?? [];
+  }
+
+  selectIndex(status: NativeStatus, index: number): void {
+    const list = new Library();
+    list.tracks = this.queue(status);
+    if (index >= 0 && index < list.tracks.length) {
+      this.play(list, list.tracks[index]);
+    }
+  }
+
+  track(status: NativeStatus): Track | undefined {
+    return this.queues.get(status.generation)?.[status.track];
+  }
+
+  // Read the playback frame clock on the tap, not the latest UI timer tick.
+  lyricOffsetForTap(status: NativeStatus, lineMs: number): number | undefined {
+    const current = native.snapshot();
+    if (!current.outputRate || current.generation !== status.generation || current.track !== status.track) {
+      return undefined;
+    }
+    return Math.round(current.positionMs) - lineMs;
+  }
+
+  private tick(): void {
+    const state = native.snapshot();
+    this.route.update(state.streamId);
+    const track = this.track(state);
+    if (track !== undefined) {
+      const key = state.generation + '/' + state.track;
+      if (this.metadataKey !== key) {
+        this.metadataKey = key;
+        this.details = new TrackDetails(track);
+        this.loadMetadata(key, track, ++this.detailRevision);
+        for (const id of this.queues.keys()) {
+          if (id < state.generation) {
+            this.queues.delete(id);
+          }
+        }
+      }
+      this.publish(key, state);
+    }
+    // Keep background playback alive through the drain and renderer handoff.
+    this.taskWanted = state.running > 0 && (state.playIntent > 0 || state.focusLost > 0);
+    if (this.taskWanted !== this.continuous && !this.taskBusy) {
+      this.updateTask();
+    }
+    this.listener?.(state, this.details);
+  }
+
+  private async loadMetadata(key: string, track: Track, revision: number): Promise<void> {
+    try {
+      const details = await readDetails(track);
+      // A → B → A may complete in any order, including before a queued native notice.
+      const current = native.snapshot();
+      if (revision === this.detailRevision && key === this.metadataKey &&
+        key === current.generation + '/' + current.track) {
+        this.details = details;
+        this.publishedKey = '';
+        this.tick();
+      } else {
+        await details.cover?.release();
+      }
+    } catch (_) {
+      hilog.warn(DOMAIN, TAG, 'Track metadata unavailable');
+    }
+  }
+
+  private publish(key: string, state: NativeStatus): void {
+    const session = this.session;
+    const details = this.details;
+    if (session === undefined || details === undefined) {
+      return;
+    }
+    const elapsedTime = Math.round(state.positionMs);
+    const updateTime = Date.now();
+    const activity = state.playing > 0 ? avSession.PlaybackState.PLAYBACK_STATE_PLAY :
+      state.running > 0 ? avSession.PlaybackState.PLAYBACK_STATE_PAUSE : avSession.PlaybackState.PLAYBACK_STATE_STOP;
+    const loopMode = systemMode(state.mode);
+    // Push position on seeks, state changes, and once per second during playback.
+    const stamp = key + '/' + activity + '/' + loopMode + '/' + Math.floor(elapsedTime / 1000);
+    if (this.publishedKey === stamp) {
+      return;
+    }
+    const previous = this.publishedKey;
+    this.publishedKey = stamp;
+    if (!previous.startsWith(key + '/')) {
+      const metadata: avSession.AVMetadata = {
+        assetId: key,
+        title: details.title,
+        artist: details.artist,
+        album: details.album,
+        duration: Math.round(state.durationMs || details.duration),
+        mediaImage: details.cover
+      };
+      session.setAVMetadata(metadata).catch(() => hilog.warn(DOMAIN, TAG, 'AVSession metadata update failed'));
+    }
+    session.setAVPlaybackState({
+      state: activity, position: { elapsedTime: elapsedTime, updateTime: updateTime }, loopMode: loopMode, speed: 1
+    }).catch(() => hilog.warn(DOMAIN, TAG, 'AVSession playback update failed'));
+  }
+
+  private async updateTask(): Promise<void> {
+    const context = this.context;
+    const launch = this.launch;
+    if (context === undefined || launch === undefined) {
+      return;
+    }
+    this.taskBusy = true;
+    const requested = this.taskWanted;
+    try {
+      if (requested) {
+        await backgroundTaskManager.startBackgroundRunning(context, backgroundTaskManager.BackgroundMode.AUDIO_PLAYBACK, launch);
+      } else {
+        await backgroundTaskManager.stopBackgroundRunning(context);
+      }
+      this.continuous = requested;
+    } catch (_) {
+      this.systemMessage = requested ? '后台播放任务启动失败' : '后台播放任务停止失败';
+      hilog.error(DOMAIN, TAG, '%{public}s', this.systemMessage);
+      // The task is retried on the next playback state transition.
+      this.continuous = requested;
+    } finally {
+      this.taskBusy = false;
+    }
+  }
+
+  async exportDiagnostics(context: common.UIAbilityContext): Promise<boolean> {
+    const state = native.snapshot();
+    const options = new picker.DocumentSaveOptions();
+    options.newFileNames = ['QyBit-playback.txt'];
+    const files = await new picker.DocumentViewPicker(context).save(options);
+    if (files.length === 0) {
+      return false;
+    }
+    const text = [
+      'QyBit HarmonyOS 播放诊断',
+      'Rust 状态 ' + (state.loaded > 0 ? '已加载' : '未初始化'),
+      '播放模式 ' + modeName(state.mode) + ' · 序号 ' + (state.track + 1) + '/' + this.queue(state).length,
+      '本次队列跳过 ' + state.skipped + ' · 本进程尾帧等待回退 ' + state.estimatedDrains,
+      '整曲解码校验 ' + integrityLabel(state.integrity),
+      '文件头 ' + state.fileRate + ' Hz / ' + state.fileBits + ' bit',
+      '解码 PCM ' + state.sourceRate + ' Hz / ' + state.sourceBits + ' bit',
+      '流读回 ' + state.readRate + ' Hz / 格式码 ' + state.readSample + ' / ' + state.readChannels + ' 声道',
+      '输出请求 OHAudio ' + state.outputRate + ' Hz / ' + state.outputBits + ' bit',
+      '建流时 ' + streamEffectLabel(state.streamEffect),
+      '播放设备类型 ' + (AppStorage.get<string>('qyRoute') || '未报告'),
+      '最终硬件参数 未确认',
+      '封面律动 ' + (AppStorage.get<string>('qyPulseReport') || '尚未采集'),
+      '队列帧数 ' + state.queued,
+      '软件欠载 ' + state.underruns,
+      '进程 RSS 峰值 KiB ' + native.peakRss(),
+      '可视化偏好 ' + (AppStorage.get<boolean>('qyMotion') === false ? '静态' : '动态'),
+      '系统减少动画 ' + (AppStorage.get<boolean>('qyReduceMotion') ? '开启' : '未开启'),
+      state.diagnostic,
+      this.systemMessage
+    ].join('\n');
+    try {
+      const file = await fs.open(files[0], fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+      try {
+        await fs.write(file.fd, text);
+      } finally {
+        await fs.close(file);
+      }
+    } catch (_) {
+      throw new Error('无法写入播放诊断');
+    }
+    return true;
+  }
+
+  destroy(): void {
+    this.command(Command.Stop);
+    this.command(Command.Visual, 0);
+    this.taskWanted = false;
+    if (this.continuous && !this.taskBusy) {
+      this.updateTask();
+    }
+    this.context = undefined;
+    this.listener = undefined;
+    this.restartTimer();
+    this.route.stop();
+    native.clearResolver();
+    this.session?.destroy().catch(() => hilog.warn(DOMAIN, TAG, 'AVSession release failed'));
+    this.session = undefined;
+    this.publishedKey = '';
+    this.metadataKey = '';
+    this.detailRevision++;
+    this.details = undefined;
+    this.queues.clear();
+  }
+}
+
+export const playback = new Playback();

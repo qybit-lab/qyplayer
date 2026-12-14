@@ -1,0 +1,224 @@
+// Run with Node 24. Exercise the actual ArkTS coordinator without platform kits
+// or a periodic timer: the track boundary must arrive as an event.
+import assert from 'node:assert/strict';
+import { stripTypeScriptTypes } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+
+function load(name, symbols, result) {
+  const raw = readFileSync(new URL('../entry/src/main/ets/model/' + name + '.ets', import.meta.url), 'utf8');
+  const js = stripTypeScriptTypes(raw.replace(/^import .*;$/gm, '').replace(/^export /gm, ''),
+    { mode: 'transform' });
+  return Function(...Object.keys(symbols), js + '\nreturn ' + result)(...Object.values(symbols));
+}
+
+test('new track, format and natural boundaries arrive without a tick interval or cover', async () => {
+  let state = { generation: 0, track: 0, outputRate: 0, running: 0 };
+  let changed;
+  const native = {
+    setResolver: (_, notify) => { changed = notify; },
+    snapshot: () => ({ ...state }),
+    play: (generation, _, track) => { state = {generation, track, outputRate: 0, running: 1}; },
+    command: kind => {
+      if (kind === 3 || kind === 2) {
+        state.track = 1 - state.track;
+        state.outputRate = 0;
+      }
+    },
+    clearResolver() {}
+  };
+  class TrackDetails {
+    constructor(track) { this.title = track.title; }
+  }
+  const pending = [];
+  const { playback, Command } = load('Playback', {
+    Route: class { start() {} update() {} stop() {} },
+    native, TrackDetails, setInterval: () => -1, clearInterval: () => {},
+    readDetails: () => new Promise(resolve => pending.push(resolve))
+  }, '{playback, Command}');
+  const tracks = [{title: 'A'}, {title: 'B'}];
+  const output = [];
+  playback.init({});
+  playback.prepareSession = async () => {};
+  playback.observe((s, d) => output.push([d?.title, s.outputRate]));
+  await playback.play({tracks}, tracks[0]);
+  state.outputRate = 44100;
+  changed();
+  assert.deepEqual(output.at(-1), ['A', 44100]);
+  playback.command(Command.Next);
+  assert.deepEqual(output.at(-1), ['B', 0]);
+  state.outputRate = 96000;
+  changed();
+  assert.deepEqual(output.at(-1), ['B', 96000]);
+  playback.command(Command.Previous);
+  assert.deepEqual(output.at(-1), ['A', 0]);
+  // Same generation, same index as the first click. Only request 2 is current.
+  pending[2]({ title: 'current A' });
+  pending[0]({ title: 'stale A' });
+  pending[1]({ title: 'stale B' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(output.at(-1), ['current A', 0]);
+  assert.ok(output.every(([name]) => !name?.startsWith('stale')));
+  state.track = 1;
+  state.outputRate = 192000;
+  changed();
+  assert.deepEqual(output.at(-1), ['B', 192000]);
+  state.track = 0;
+  pending[3]({title: 'late B'});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(output.every(([name]) => name !== 'late B'));
+  changed();
+  assert.deepEqual(output.at(-1), ['A', 192000]);
+  playback.destroy();
+});
+
+test('LRC offset, centiseconds, bilingual lines and backwards seeks', () => {
+  const { parseLrc, currentLine } = load('Lyrics', {}, '{parseLrc, currentLine}');
+  const lines = parseLrc('[offset:-30]\n[00:03.04][00:01.20]hello\n[00:01.20]你好');
+  assert.deepEqual(lines.map(l => l.time), [1170,3010]);
+  assert.equal(lines[0].text, 'hello\n你好');
+  assert.deepEqual([1169,1170,3010,2020].map(t => currentLine(lines, t)), [-1,0,1,0]);
+});
+
+test('one-tap lyric alignment uses live track time and preserves the original LRC', () => {
+  const { parseLrc, currentLine, linePosition } = load('Lyrics', {}, '{parseLrc,currentLine,linePosition}');
+  const state = { generation: 2, track: 3, outputRate: 96000, positionMs: 2350.4 };
+  const { playback, streamEffectLabel } = load('Playback', {
+    Route: class {}, native: { snapshot: () => state }
+  }, '{playback,streamEffectLabel}');
+  const lines = parseLrc('[offset:50]\n[00:01.00]first\n[00:03.00]second');
+  const displayed = { ...state, positionMs: 2210 };
+  const shift = playback.lyricOffsetForTap(displayed, lines[1].time);
+  assert.equal(shift, -700);
+  assert.equal(currentLine(lines, 2349, shift), 0);
+  assert.equal(currentLine(lines, 2350, shift), 1);
+  assert.equal(linePosition(lines[0], shift, 5000), 350);
+  assert.equal(linePosition(lines[0], -3000, 5000), 0);
+  assert.equal(linePosition(lines[1], 500, 3200), 3200);
+  assert.equal(currentLine(lines, 2350, 0), 0);
+  assert.deepEqual(lines.map(l => l.time), [1050,3050]);
+  state.positionMs = 3850;
+  assert.equal(playback.lyricOffsetForTap(displayed, lines[1].time), 800);
+  state.track++;
+  assert.equal(playback.lyricOffsetForTap(displayed, lines[1].time), undefined);
+  state.track--;
+  state.generation++;
+  assert.equal(playback.lyricOffsetForTap(displayed, lines[1].time), undefined);
+  assert.deepEqual([0,1,2,42].map(streamEffectLabel),
+    ['流音效未确认','流音效已关闭','流音效为系统默认','流音效未确认']);
+});
+
+test('only the matched stream can name the route, including late USB and Bluetooth switches', async () => {
+  const replies = [];
+  let notify;
+  let name = '';
+  const manager = {
+    on: (_, fn) => { notify = fn; },
+    off: () => {},
+    getCurrentAudioRendererInfoArray: () => new Promise(resolve => replies.push(resolve))
+  };
+  const audio = {
+    DeviceType: {SPEAKER:2, USB_DEVICE:25, BLUETOOTH_A2DP:8},
+    getAudioManager: () => ({getStreamManager: () => manager})
+  };
+  const item = (streamId, deviceType) => ({streamId,deviceDescriptors:[{deviceType,sampleRates:[44100,96000]}]});
+  const route = load('Route',{audio,AppStorage:{setOrCreate: (_, v) => { name=v; }}},'new Route()');
+  route.start();
+  route.update(11);
+  route.update(22);
+  replies[1]([item(11,2),item(22,25)]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(name,'USB 音频');
+  replies[0]([item(11,2)]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(name,'USB 音频');
+  notify([item(22,8)]);
+  assert.equal(name,'蓝牙 · A2DP');
+  notify([item(22,2)]);
+  assert.equal(name,'手机扬声器');
+  route.stop();
+  assert.equal(name,'');
+});
+
+test('PCM trace remains visible after FFT failure, then settles on pause and stops in the background', async () => {
+  const trace = load('Trace',{},'trace');
+  const signal = Float32Array.from({length:512}, (_,i) => Math.sin(2*Math.PI*i/107)*0.21);
+  assert.ok(trace(new Float32Array(512)).every(n=>n===0));
+  const src = readFileSync(new URL('../entry/src/main/ets/pages/Pulse.ets',import.meta.url),'utf8');
+  const plain = src.slice(src.indexOf('export struct'),src.indexOf('  build()'))
+    .replace('export struct Pulse', 'class Pulse')
+    .replace(/@Prop @Watch\('[a-zA-Z]+'\) /g,'').replace(/@Component(Inactive|Active)/g,'')+'}';
+  const js = stripTypeScriptTypes(plain, {mode:'transform'});
+  const heights = [];
+  const commands = [];
+  const mocks = {
+    taskpool:{Task: class {}, execute: async () => { throw new Error('no FFT'); }},
+    spectrum:()=>{}, trace, setInterval:()=>42,clearInterval:()=>{},
+    native:{command:(_,on)=>commands.push(on),visual:()=>({pcm:signal,rate:44100})},
+    AppStorage:{setOrCreate(){}}, RenderingContextSettings:class {},
+    CanvasRenderingContext2D:class {
+      width=320; height=50;
+      createLinearGradient(){return {addColorStop(){}};}
+      clearRect(){} beginPath(){} moveTo(){} stroke(){}
+      quadraticCurveTo(x1,y1,x2,y2){heights.push(y1,y2);}
+    }
+  };
+  const pulse=Function(...Object.keys(mocks),js+'; return new Pulse()')(...Object.values(mocks));
+  Object.assign(pulse,{ready:true,playing:true,motionAllowed:true,tint:'#FFDD99'});
+  pulse.sync();
+  assert.equal(commands.at(-1),1);
+  await pulse.sample();
+  assert.equal(pulse.fallback,1);
+  for (let i=0;i<8;i++){pulse.lastSample=Date.now();pulse.frame();}
+  assert.ok(Math.max(...heights)-Math.min(...heights)>10);
+  pulse.playing=false;
+  pulse.sync();
+  for(let i=0;i<24;i++) pulse.frame();
+  assert.equal(pulse.timer,-1);
+  assert.ok(pulse.points.every(v=>v===0));
+  pulse.playing=true;
+  pulse.sync();
+  pulse.suspendView();
+  assert.equal(commands.at(-1),0);
+  assert.equal(pulse.timer,-1);
+});
+
+test('chain badges never infer Bluetooth encoders or PCM precision from capabilities', () => {
+  const audio = { DeviceType: { BLUETOOTH_SCO: 90, BLUETOOTH_A2DP: 91, USB_HEADSET: 92 }};
+  const { routeBadge, pcmBadge, deviceLabel } = load('Route', {audio}, '{routeBadge, pcmBadge, deviceLabel}');
+  assert.deepEqual([90,91,92,98].map(t => routeBadge(deviceLabel(t))), ['SCO','A2DP','USB','未报告']);
+  assert.equal(routeBadge('蓝牙 · A2DP + USB 音频'), '多设备');
+  assert.deepEqual([0,1,2,3,4,9].map(pcmBadge),['—','PCM16','PCM24','PCM32','F32','—']);
+});
+
+test('AVSession supports precisely the three player modes, controls and reports Rust state', async () => {
+  const LoopMode = {LOOP_MODE_SEQUENCE:0,LOOP_MODE_SINGLE:1,LOOP_MODE_LIST:2,LOOP_MODE_SHUFFLE:3};
+  const callbacks = new Map();
+  const requests = [], modes = [], pushed = [];
+  const session = {
+    on:(key,cb)=>callbacks.set(key,cb),
+    setSupportedLoopModes: async v=>modes.push(...v),
+    setLaunchAbility:async()=>{}, setMediaCenterControlType:async()=>{}, activate:async()=>{},
+    setAVPlaybackState: async v=>pushed.push(v.loopMode),
+    setAVMetadata: async ()=>{}
+  };
+  const avSession = {LoopMode, PlaybackState:{PLAYBACK_STATE_PLAY:1},createAVSession: async()=>session};
+  const wantAgent = {OperationType:{},WantAgentFlags:{}, getWantAgent:async()=>({})};
+  const {playback, nextMode, modeName, integrityLabel} = load('Playback', {
+    avSession, wantAgent, Route: class {}
+  }, '{playback, nextMode, modeName, integrityLabel}');
+  playback.context={abilityInfo:{}};
+  playback.command=(kind,mode)=>requests.push([kind,mode]);
+  await playback.createSession();
+  assert.deepEqual(modes,[0,3,1]);
+  assert.deepEqual(modes.map(modeName),['顺序播放','随机播放','单曲重复']);
+  assert.deepEqual(modes.map(nextMode),[3,1,0]);
+  for(const m of [0,3,1,2,4]) callbacks.get('setLoopMode')(m);
+  assert.deepEqual(requests,[[5,0],[5,3],[5,1]]);
+  playback.details={title:'local'};
+  for (const mode of modes) playback.publish('1/7',{playing:1,positionMs:13,durationMs:1000,mode});
+  assert.deepEqual(pushed,modes);
+  assert.equal(integrityLabel(3),'PCM 与文件 MD5 一致');
+  assert.equal(integrityLabel(4),'PCM 与文件 MD5 不一致');
+  assert.equal(integrityLabel(5),'已跳转，未校验整曲');
+});

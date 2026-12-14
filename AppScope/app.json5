@@ -1,0 +1,10 @@
+{
+  "app": {
+    "bundleName": "lab.qybit.player",
+    "vendor": "qybit-lab",
+    "versionCode": 103,
+    "versionName": "0.2.2",
+    "icon": "$media:app_icon",
+    "label": "$string:app_name"
+  }
+}

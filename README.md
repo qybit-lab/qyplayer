@@ -1,0 +1,84 @@
+# QyBit HarmonyOS
+
+HarmonyOS 7 本地音乐播放器。工程兼容和目标 API 均为 **26.0.1**，用同版本的 DevEco SDK 编译。安装包只面向 **arm64-v8a 手机**。
+
+## 功能
+
+- 选取本地目录或多首歌曲，按文件夹浏览 FLAC、WAV 和 MP3。
+- 顺序、随机、单曲重复三种播放模式，支持后台播放、锁屏控制和进度拖动。
+- 同目录 UTF-8 同名歌词，支持点击跳转和整曲时间校准。
+- 封面取色、PCM 波形和 FAST Kit 频段分析，可切换静态显示。
+- 查看音频链路和 FLAC 解码校验，导出不含曲名与路径的播放诊断。
+
+## 播放路径
+
+ArkUI 和系统播控向 Rust 发送命令。Rust 使用固定版本的 QyBit Core 播放调度、自有 FLAC／WAV 解码器和 PCM 打包模块。MP3 在应用组装层通过纯 Rust Symphonia 解码，以有损 32 位浮点 PCM 标记。应用经系统文件授权打开曲目，由 Node-API 交接独立文件描述符。将来可以替换 `qy_player::TrackSource` 的读取器，继续复用播放和输出链路。上游固定在 [b3fe7cca](https://github.com/qybit-lab/qybit/tree/b3fe7cca4cb3cd5e8934005f90673eff79e8a7b4)。
+
+OHAudio 正常时延通路按源采样率打开。24 位整数优先用 S24LE，也可精确装入 S32LE。应用拒绝会降低位深或改变采样率的请求。播放器提供系统音量通路，应用侧没有 EQ、数字增益或重采样。应用在建流时请求 EFFECT_NONE 并查询流音效模式，不改变手机全局设置。界面显示文件和解码规格、OHAudio 请求和读回、队列帧数及欠载。扬声器链路末端的参数显示为“未确认”。
+
+顺序播放到队尾停止，随机播放按轮打乱，单曲重复保留手动上下首。兼容格式相邻曲目沿用 QyBit 的复用路径。切模式从当前帧重开流，暂停时会等恢复再开。随机换轮和单曲重播也会重开流。进度和 LRC 时钟来自 Rust 交给 OHAudio 的有效帧，硬件发声时间还包含系统音频延迟。只有在 EOF 且写完队列后才使用 OHAudio 时间戳等待有效尾帧。时间戳异常时按路由延迟与回调帧数估算保守等待并记录回退次数。MP3 定位从曲首解码预滚，保证比特储备正确，远距离定位可能较慢。
+
+FLAC 在解码线程对实际释放的交错整数 PCM 计算 MD5，并与 STREAMINFO 比对。仅完整解码且带校验值时报告一致性，缺失、跳转和不一致均有独立标识。A2DP 和 SCO 仅表示传输通路，无法从设备能力确定蓝牙实际编码。
+
+歌词可按当前播放进度点按校准，偏移仅在本次选入的曲目上生效，不写入文件。原音律动按播放帧位置选择 PCM 快照，直接绘制波形并由 TaskPool 上的 FAST Kit 补充频段信息。OHAudio 流 ID 与 AudioKit 设备描述符匹配后显示系统输出设备类型。动态效果停在播放页外或后台，支持静态模式，并通过 Accessibility Kit 读取系统减少动画选项。AVSession 的系统播控只配置应用支持的按钮和循环模式。音频焦点中断经 OHAudio 回传，播放状态由 Rust 更新。
+
+## 构建和手机安装
+
+**只想试装**　使用带预编译库的 DevEco ZIP，按照[真机试装说明](docs/phone.md)在电脑上自动签名并运行。未签名 HAP 无法直接安装到普通零售手机。应用包名为 `lab.qybit.player`，版本为 `0.2.2`。详见[需求与验收对照](docs/acceptance.md)。
+
+### 从源码构建
+
+1. 用配套 **26.0.1 SDK** 的 DevEco Studio 打开本目录。选择手机的 **arm64-v8a** 目标。
+2. 让 DevEco Studio 的构建进程能找到 `cargo`，并安装交叉目标。
+
+   ```sh
+   rustup target add aarch64-unknown-linux-ohos
+   ```
+
+3. 在 DevEco Studio 同步工程和配置设备签名，连接手机运行 `entry`。CMake 会调用 Cargo 编译 Rust，再与 OHAudio、FAST Kit 和 Node-API 链接成 `libqy.so`。首次构建需要取 Cargo 依赖，播放时只读本地文件。
+
+使用“选择目录”扫描用户授权的目录。系统文件选择器和子文件访问由设备文件管理能力决定。若该手机无法授权目录，“选择文件”可以播放选中的 FLAC、WAV、MP3，并匹配一起选中的同名 LRC。
+
+### 命令行构建
+
+已使用 DevEco Command Line Tools 26.0.1.450、SDK 26.0.1.130、Hvigor 6.26.22、ohpm 26.0.1.220 和 Rust 1.100.1。在 DevEco 终端或已配置 SDK、JDK、Node 和 Cargo 的终端中，从仓库根目录执行以下命令。
+
+```sh
+ohpm install
+hvigorw --mode module -p module=entry@default -p product=default -p buildMode=debug assembleHap --no-daemon
+python3 tools/phone_project.py QyBit-DevEco.zip
+```
+
+完整工程输出 `entry/build/default/outputs/default/entry-default-unsigned.hap`。最后一步检查 API、设备和 ELF 架构，将 HAP 中的原生库复制到独立工程的 `entry/libs/arm64-v8a`。仅更改 ArkTS 和资源时可以在预编译工程中重建。变更 Rust 或 C/C++ 后需在完整工程中重新生成 ZIP。
+
+## 验证
+
+主机测试需要 Node.js 24，以及支持 libmp3lame 的 FFmpeg 来生成已知样本。播放器运行时无需这两项工具。
+
+```sh
+node --test tools/playback.test.mjs
+cargo fmt --manifest-path native/Cargo.toml -- --check
+cargo clippy --locked --manifest-path native/Cargo.toml --features ohos --all-targets -- -D warnings
+cargo test --locked --manifest-path native/Cargo.toml --features ohos
+cargo build --locked --manifest-path native/Cargo.toml --features ohos --release --target aarch64-unknown-linux-ohos
+```
+
+| 项目 | 当前状态 |
+| --- | --- |
+| 16 位／44.1 kHz FLAC，24 位／48、96、192 kHz FLAC，24 位 WAV | 主机端逐样本和尾帧一致，11 种输入与输出容器组合的应用写回调字节与参考一致 |
+| MP3 | 主机端验证 ID3 跳过、立体声、时长及 LAME 填充裁剪 |
+| 24 位 OHAudio PCM 打包 | 主机端用独立参考字节检查 S24LE、S32LE、符号和声道顺序 |
+| 回调 | 主机端验证暂停、欠载、EOF 最后短包及有效帧计数 |
+| 切歌事件 | 主机模拟输出，验证 WAV、FLAC、MP3 连播和重建播放流，覆盖不可读文件、时间戳缺失、随机换轮及暂停切模式 |
+| 鸿蒙 Rust 交叉构建 | AArch64 静态库已构建 |
+| HarmonyOS 26.0.1 仅手机调试包 | 从源码编译、Hvigor 打包及包检查通过，未签名 |
+| 预编译 DevEco 工程 | 独立解压，在无 Cargo 的命令路径下重建通过，原生库、ArkTS 字节码和应用清单逐字节一致 |
+| 签名、安装、设备输出 | 未接入目标手机或匹配的调试 Profile，尚未实测 |
+
+SDK 提示并非所有设备都提供媒体元数据和音频路由查询能力。设备类型匹配失败时不显示设备名。应用对元数据读取做了能力检查和异常处理，缺少该能力时仍使用文件名，并由 Rust 解码。
+
+真机验收应覆盖递归目录授权、长轨跳转、文件采样率切换、锁屏和控制中心、来电暂停及恢复、后台与熄屏播放，以及连续播放时的欠载和进程内存峰值。曲库里的“播放诊断”可导出计数和规格，报告不包含曲名、文件路径或歌词。
+
+## 许可
+
+QyBit 采用 [PolyForm Noncommercial 1.0.0](LICENSE)，分发时请保留 [NOTICE](NOTICE)。商业许可请联系[上游项目](https://github.com/qybit-lab/qybit#许可)的版权人。Symphonia 0.5.5 的代码和许可见 [Symphonia 源码](https://github.com/pdeljanov/Symphonia/tree/v0.5.5)及 [MPL-2.0](LICENSE-MPL-2.0)。

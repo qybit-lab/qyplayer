@@ -1,0 +1,33 @@
+cmake_minimum_required(VERSION 3.18)
+project(qybit_harmony LANGUAGES C CXX)
+
+if(NOT OHOS_ARCH STREQUAL "arm64-v8a")
+    message(FATAL_ERROR "QyBit HarmonyOS requires arm64-v8a")
+endif()
+
+find_program(CARGO_EXECUTABLE cargo REQUIRED)
+set(RUST_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../native")
+set(RUST_TARGET "aarch64-unknown-linux-ohos")
+set(RUST_BUILD "${CMAKE_CURRENT_BINARY_DIR}/rust")
+set(RUST_LIB "${RUST_BUILD}/${RUST_TARGET}/release/libqy_harmony.a")
+file(GLOB_RECURSE RUST_SOURCES CONFIGURE_DEPENDS "${RUST_ROOT}/src/*.rs")
+
+add_custom_command(
+    OUTPUT "${RUST_LIB}"
+    COMMAND "${CARGO_EXECUTABLE}" build --locked --release --features ohos --target "${RUST_TARGET}"
+            --manifest-path "${RUST_ROOT}/Cargo.toml" --target-dir "${RUST_BUILD}"
+    DEPENDS ${RUST_SOURCES} "${RUST_ROOT}/Cargo.toml" "${RUST_ROOT}/Cargo.lock"
+    WORKING_DIRECTORY "${RUST_ROOT}"
+    VERBATIM
+)
+add_custom_target(qy_rust DEPENDS "${RUST_LIB}")
+
+set(CMAKE_C_STANDARD 11)
+add_library(qy SHARED module.cpp audio.c spectrum.cpp)
+add_dependencies(qy qy_rust)
+target_compile_features(qy PRIVATE cxx_std_20)
+# FAST Kit ships in the HarmonyOS extension to the OpenHarmony sysroot.
+target_link_directories(qy PRIVATE "${HMOS_SDK_NATIVE}/sysroot/usr/lib/aarch64-linux-ohos")
+set_target_properties(qy PROPERTIES SKIP_BUILD_RPATH TRUE)
+target_link_libraries(qy PRIVATE "${RUST_LIB}" libace_napi.z.so libohaudio.so libfast_dsp.so unwind m)
+target_link_options(qy PRIVATE "-Wl,--no-undefined")
