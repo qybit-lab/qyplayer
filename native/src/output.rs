@@ -35,6 +35,7 @@ unsafe extern "C" {
     fn qy_oh_pause(renderer: *mut c_void) -> i32;
     fn qy_oh_position(renderer: *mut c_void) -> i64;
     fn qy_oh_presented(renderer: *mut c_void, rate: i32) -> i64;
+    fn qy_oh_underflows(renderer: *mut c_void) -> i64;
     fn qy_oh_direct_supported(rate: i32, channels: i32, sample: i32) -> i32;
     fn qy_oh_tail_wait_ms(renderer: *mut c_void, rate: i32) -> i32;
     fn qy_oh_close(renderer: *mut c_void) -> i32;
@@ -373,6 +374,9 @@ impl Pending {
         let mut playing = false;
         let mut drain = None;
         let mut device_handled = false;
+        // System underflows of earlier streams, plus this stream's count.
+        let underflow_base = self.shared.system_underflows.load(Relaxed);
+        let mut polls = 0u32;
 
         loop {
             if ctl.stop.load(Acquire) {
@@ -418,6 +422,15 @@ impl Pending {
                 .store(self.callback.queued.load(Relaxed), Relaxed);
             if playing {
                 self.measure_backlog(renderer);
+            }
+            polls = polls.wrapping_add(1);
+            if polls.is_multiple_of(20) {
+                // About twice a second; the count is a diagnostic, not a timing input.
+                if let Ok(count) = u64::try_from(unsafe { qy_oh_underflows(renderer) }) {
+                    self.shared
+                        .system_underflows
+                        .store(underflow_base + count, Relaxed);
+                }
             }
             if playing
                 && ctl.eof.load(Acquire)

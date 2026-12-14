@@ -39,6 +39,8 @@ export interface NativeStatus {
   queued: number;
   mp3Shortfall: number;
   mp3Trailing: number;
+  /** Underflows counted by the system audio service (all streams of this process). */
+  systemUnderruns: number;
   error: string;
   diagnostic: string;
 }

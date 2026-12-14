@@ -101,7 +101,10 @@ mod tests {
                 dr += x * a.cos();
                 di += x * a.sin();
             }
-            assert!((re[k] - dr).abs() < 1e-9 && (im[k] - di).abs() < 1e-9, "bin {k}");
+            assert!(
+                (re[k] - dr).abs() < 1e-9 && (im[k] - di).abs() < 1e-9,
+                "bin {k}"
+            );
         }
     }
 

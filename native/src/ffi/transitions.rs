@@ -19,6 +19,8 @@ struct Driver {
     lag: i64,
     /// Pull audio at about the real rate instead of ten times faster.
     realtime: bool,
+    /// What the simulated audio service reports as its own underflows.
+    system_underflows: i64,
     streams: Vec<(i32, Vec<u8>)>,
 }
 static DRIVER: std::sync::LazyLock<Mutex<Driver>> = std::sync::LazyLock::new(Mutex::default);
@@ -180,6 +182,10 @@ extern "C" fn presented(_: *mut c_void, _: i32) -> i64 {
     } else {
         (d.position - d.lag).max(0)
     }
+}
+#[unsafe(export_name = "qy_oh_underflows")]
+extern "C" fn underflows(_: *mut c_void) -> i64 {
+    DRIVER.lock().unwrap().system_underflows
 }
 #[unsafe(export_name = "qy_oh_direct_supported")]
 extern "C" fn direct_supported(_: i32, _: i32, _: i32) -> i32 {
@@ -516,4 +522,19 @@ fn following_tracks_are_opened_ahead_by_the_prefetch_thread() {
             .iter()
             .all(|(_, t)| t.as_deref() == Some("qy-prefetch"))
     );
+}
+
+#[test]
+fn system_underflows_reach_the_snapshot() {
+    let _fixture = Fixture::start();
+    wav(0, 44100, 16);
+    {
+        let mut d = DRIVER.lock().unwrap();
+        d.realtime = true;
+        d.system_underflows = 4;
+    }
+    let base = snapshot().system_underruns;
+    qy_play(22, 1, 0);
+    // The count is polled about twice a second.
+    pump_until(1500, |s| s.playing > 0 && s.system_underruns >= base + 4.0);
 }

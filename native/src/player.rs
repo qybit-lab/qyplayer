@@ -148,6 +148,8 @@ impl State {
 pub(crate) struct Shared {
     state: Mutex<State>,
     pub queued: AtomicU64,
+    /// Underflows the audio service reported, over all streams of this process.
+    pub system_underflows: AtomicU64,
     /// Frames handed to OHAudio but not yet heard, see `Pending::measure_backlog`.
     pub backlog: AtomicU64,
     pub estimated_drains: AtomicU64,

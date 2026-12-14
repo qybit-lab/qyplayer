@@ -19,11 +19,11 @@ struct QySnapshot {
     uint32_t outputRate, outputBits, outputFloat;
     uint32_t fileRate, fileBits, fileChannels, readRate, readChannels, readSample, streamId, streamEffect;
     uint32_t direct, noticeSeq, noticeTrack, noticeKind, noticeValue;
-    double fileBytes, positionMs, durationMs, underruns, queued, mp3Shortfall, mp3Trailing;
+    double fileBytes, positionMs, durationMs, underruns, queued, mp3Shortfall, mp3Trailing, systemUnderruns;
 };
 
 // Mirrors `Snapshot` and `WINDOW` in native/src/ffi.rs, which asserts the same numbers.
-static_assert(sizeof(QySnapshot) == 184, "QySnapshot must match the Rust Snapshot layout");
+static_assert(sizeof(QySnapshot) == 192, "QySnapshot must match the Rust Snapshot layout");
 static_assert(offsetof(QySnapshot, fileBytes) == 128, "QySnapshot must match the Rust Snapshot layout");
 static_assert(QY_SPECTRUM_WINDOW == 512, "the visual window must match the Rust WINDOW");
 
@@ -245,6 +245,7 @@ napi_value Snapshot(napi_env env, napi_callback_info)
     SetNumber(env, out, "queued", snap.queued);
     SetNumber(env, out, "mp3Shortfall", snap.mp3Shortfall);
     SetNumber(env, out, "mp3Trailing", snap.mp3Trailing);
+    SetNumber(env, out, "systemUnderruns", snap.systemUnderruns);
     SetText(env, out, "error", error);
     SetText(env, out, "diagnostic", diagnostic);
     return out;

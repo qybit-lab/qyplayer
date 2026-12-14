@@ -121,6 +121,15 @@ int64_t qy_oh_position(OH_AudioRenderer *renderer)
     return OH_AudioRenderer_GetAudioTimestampInfo(renderer, &frames, &time) == AUDIOSTREAM_SUCCESS ? frames : -1;
 }
 
+// Underflows counted by the audio service for this stream (its own buffers ran
+// dry), as opposed to the app's write callback finding the queue empty.
+// -1 if not available.
+int64_t qy_oh_underflows(OH_AudioRenderer *renderer)
+{
+    uint32_t count = 0;
+    return OH_AudioRenderer_GetUnderflowCount(renderer, &count) == AUDIOSTREAM_SUCCESS ? (int64_t)count : -1;
+}
+
 // Frames presented by now: the last position committed to hardware,
 // extrapolated with the monotonic clock the timestamp uses. -1 while the
 // stream is not running, before its first commit, or when the stamp is stale.

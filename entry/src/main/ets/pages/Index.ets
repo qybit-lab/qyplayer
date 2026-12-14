@@ -181,7 +181,7 @@ struct Index {
       this.toast(notice);
     }
     if (changed) {
-      this.underrunBase = status.underruns;
+      this.underrunBase = status.underruns + status.systemUnderruns;
       this.dropoutTold = false;
       this.lastIdentity = id;
       this.trackUri = track?.uri ?? '';
@@ -196,7 +196,7 @@ struct Index {
       this.lyricOffset = track?.lyricOffsetMs ?? 0;
     }
     // Repeated dropouts in one track are audible: say so once, without numbers.
-    if (!this.dropoutTold && status.underruns - this.underrunBase >= 3) {
+    if (!this.dropoutTold && status.underruns + status.systemUnderruns - this.underrunBase >= 3) {
       this.dropoutTold = true;
       this.toast('播放出现断续，可能是系统繁忙');
     }

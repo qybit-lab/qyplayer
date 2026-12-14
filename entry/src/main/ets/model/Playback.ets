@@ -412,7 +412,7 @@ class Playback {
       '最终硬件参数 未确认',
       '封面律动 ' + (AppStorage.get<string>('qyPulseReport') || '尚未采集'),
       '队列帧数 ' + state.queued,
-      '软件欠载 ' + state.underruns,
+      '软件欠载 ' + state.underruns + ' · 系统音频服务欠载 ' + state.systemUnderruns,
       '进程 RSS 峰值 KiB ' + native.peakRss(),
       '可视化偏好 ' + (AppStorage.get<boolean>('qyMotion') === false ? '静态' : '动态'),
       '系统减少动画 ' + (AppStorage.get<boolean>('qyReduceMotion') ? '开启' : '未开启'),
