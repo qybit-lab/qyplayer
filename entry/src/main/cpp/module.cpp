@@ -32,6 +32,7 @@ void qy_play(uint32_t generation, uint32_t count, uint32_t track);
 void qy_command(uint32_t kind, uint32_t value);
 void qy_snapshot(QySnapshot *out, char *error, char *diagnostic);
 uint32_t qy_visual(float *pcm);
+void qy_analyze(const float *samples, uint32_t rate, double *out);
 }
 
 namespace {
@@ -282,7 +283,8 @@ napi_value Analyze(napi_env env, napi_callback_info info)
         napi_throw_type_error(env, nullptr, "FFT requires a 512-sample Float32Array and sample rate");
         return nullptr;
     }
-    const auto bands = AnalyzeSpectrum(static_cast<const float *>(data), rate);
+    std::array<double, 4> bands {};
+    qy_analyze(static_cast<const float *>(data), rate, bands.data());
     if (napi_create_array_with_length(env, bands.size(), &out) != napi_ok) { return Undefined(env); }
     for (uint32_t i = 0; i < bands.size(); i++) {
         napi_value value;

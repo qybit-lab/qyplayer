@@ -208,6 +208,12 @@ fn copy_text(out: &mut [c_char; 768], text: &str) {
     out[end] = 0;
 }
 
+/// Band levels for the pulse animation (called from an ArkTS TaskPool worker).
+#[unsafe(no_mangle)]
+extern "C" fn qy_analyze(samples: &[f32; WINDOW], rate: u32, out: &mut [f64; 4]) {
+    *out = crate::spectrum::analyze(samples, rate);
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn qy_visual(out: &mut [f32; WINDOW]) -> u32 {
     let player = Player::global();

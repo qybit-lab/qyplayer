@@ -16,4 +16,6 @@ mod output;
 #[cfg(feature = "ohos")]
 mod player;
 #[cfg(any(test, feature = "ohos"))]
+mod spectrum;
+#[cfg(any(test, feature = "ohos"))]
 mod visual;
