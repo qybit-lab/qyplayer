@@ -12,7 +12,7 @@ HarmonyOS 7 本地音乐播放器。工程兼容和目标 API 均为 **26.0.1**�
 
 ## 播放路径
 
-ArkUI 和系统播控向 Rust 发送命令。Rust 使用固定版本的 QyBit Core 播放调度、自有 FLAC／WAV 解码器和 PCM 打包模块。MP3 由 [qybit-codecs-lite](https://github.com/qybit-lab/qybit-codecs-lite) 的自有纯整数解码器 `qy-codec-mp3` 解码（对照选定 ISO 一致性向量验证），以有损 32 位浮点 PCM 输出：内部全为整数运算，只在最后转换一次，保留超过满幅的重建样本。末尾的 APE、Lyrics3、ID3v1 标签与填充按曲目结束处理；码流中途损坏报错，不跳帧掩盖。应用经系统文件授权打开曲目，由 Node-API 交接独立文件描述符。将来可以替换 `qy_player::TrackSource` 的读取器，继续复用播放和输出链路。上游固定在 qybit 的 tag [v0.2.0](https://github.com/qybit-lab/qybit/tree/v0.2.0)；MP3 解码器暂时固定在 qybit-codecs-lite 的提交 212a0a0，该仓库发版后改为 tag。
+ArkUI 和系统播控向 Rust 发送命令。Rust 使用固定版本的 QyBit Core 播放调度、自有 FLAC／WAV 解码器和 PCM 打包模块。MP3 由 [qybit-codecs-lite](https://github.com/qybit-lab/qybit-codecs-lite) 的自有纯整数解码器 `qy-codec-mp3` 解码（对照选定 ISO 一致性向量验证），以有损 32 位浮点 PCM 输出：内部全为整数运算，只在最后转换一次，保留超过满幅的重建样本。末尾的 APE、Lyrics3、ID3v1 标签与填充按曲目结束处理；码流中途损坏报错，不跳帧掩盖。应用经系统文件授权打开曲目，由 Node-API 交接独立文件描述符。将来可以替换 `qy_player::TrackSource` 的读取器，继续复用播放和输出链路。上游固定在 qybit 的 tag [v0.2.0](https://github.com/qybit-lab/qybit/tree/v0.2.0)；MP3 解码器暂时固定在 qybit-codecs-lite 的提交 55dd0d3，该仓库发版后改为 tag。
 
 OHAudio 正常时延通路按源采样率打开。24 位整数优先用 S24LE，也可精确装入 S32LE。应用拒绝会降低位深或改变采样率的请求。播放器提供系统音量通路，应用侧没有 EQ、数字增益或重采样。应用在建流时请求 EFFECT_NONE 并查询流音效模式，不改变手机全局设置。界面显示文件和解码规格、OHAudio 请求和读回、队列帧数及欠载。扬声器链路末端的参数显示为“未确认”。
 
