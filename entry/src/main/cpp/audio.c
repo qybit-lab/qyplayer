@@ -6,6 +6,7 @@
 extern int32_t qy_oh_write(const void *cookie, void *buffer, int32_t bytes);
 extern void qy_oh_interrupt(const void *cookie, int32_t hint);
 extern void qy_oh_error(const void *cookie, int32_t error);
+extern void qy_oh_device_change(const void *cookie, int32_t reason);
 
 static int32_t write_audio(OH_AudioRenderer *renderer, void *cookie, void *data, int32_t bytes)
 {
@@ -25,6 +26,14 @@ static void error_audio(OH_AudioRenderer *renderer, void *cookie, OH_AudioStream
 {
     (void)renderer;
     qy_oh_error(cookie, error);
+}
+
+// REASON_OLD_DEVICE_UNAVAILABLE (headphones unplugged, Bluetooth gone): the
+// system moves the stream to another device and leaves pausing to the app.
+static void device_audio(OH_AudioRenderer *renderer, void *cookie, OH_AudioStream_DeviceChangeReason reason)
+{
+    (void)renderer;
+    qy_oh_device_change(cookie, reason);
 }
 
 int32_t qy_oh_open(int32_t rate, int32_t channels, int32_t sample, void *cookie, OH_AudioRenderer **renderer,
@@ -50,6 +59,9 @@ int32_t qy_oh_open(int32_t rate, int32_t channels, int32_t sample, void *cookie,
     if (result == AUDIOSTREAM_SUCCESS) { result = OH_AudioStreamBuilder_SetRendererWriteDataCallbackAdvanced(builder, write_audio, cookie); }
     if (result == AUDIOSTREAM_SUCCESS) { result = OH_AudioStreamBuilder_SetRendererInterruptCallback(builder, interrupt_audio, cookie); }
     if (result == AUDIOSTREAM_SUCCESS) { result = OH_AudioStreamBuilder_SetRendererErrorCallback(builder, error_audio, cookie); }
+    if (result == AUDIOSTREAM_SUCCESS) {
+        result = OH_AudioStreamBuilder_SetRendererOutputDeviceChangeCallback(builder, device_audio, cookie);
+    }
     if (result == AUDIOSTREAM_SUCCESS) { result = OH_AudioStreamBuilder_GenerateRenderer(builder, renderer); }
     OH_AudioStreamBuilder_Destroy(builder);
     if (result != AUDIOSTREAM_SUCCESS) { return result; }

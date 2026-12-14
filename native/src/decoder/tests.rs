@@ -342,7 +342,10 @@ fn mp3_undecodable_frame_is_dropped_and_counted() {
     // MPEG-1 stereo side info follows the 4-byte header: main_data_begin (9),
     // private (3), scfsi (8), then granule 0 channel 0: part2_3_length (12),
     // big_values (9). Setting big_values above 288 makes the frame invalid.
-    let start = 10 + clean[6..10].iter().fold(0, |n, &b| n * 128 + usize::from(b));
+    let start = 10
+        + clean[6..10]
+            .iter()
+            .fold(0, |n, &b| n * 128 + usize::from(b));
     let first = start + mp3::frame_len(&clean[start..]).unwrap();
     let mut damaged = clean.clone();
     damaged[first + 8] = 0xff;

@@ -422,3 +422,25 @@ fn seeking_does_not_label_partial_flac_as_verified() {
     let end = pump_until(1400, |s| s.running == 0);
     assert_eq!(end.integrity, 5);
 }
+
+#[test]
+fn unplugged_output_pauses_until_the_user_resumes() {
+    let _fixture = Fixture::start();
+    wav(0, 44100, 16);
+    qy_play(19, 1, 0);
+    pump_until(900, |s| s.playing > 0);
+    let cookie = DRIVER.lock().unwrap().cookie as *const c_void;
+    // A new device appearing does not pause; losing the current one does.
+    crate::output::qy_oh_device_change(cookie, 1);
+    crate::output::qy_oh_device_change(cookie, 2);
+    // Nothing more reaches the (now different) device after the event.
+    let at = DRIVER.lock().unwrap().position;
+    let paused = pump_until(600, |s| s.playing == 0);
+    assert_eq!(DRIVER.lock().unwrap().position, at);
+    assert_eq!((paused.play_intent, paused.focus_lost, paused.running), (0, 0, 1));
+    std::thread::sleep(Duration::from_millis(80));
+    assert_eq!(DRIVER.lock().unwrap().position, at);
+    assert!(!DRIVER.lock().unwrap().running);
+    qy_command(1, 0);
+    pump_until(900, |_| DRIVER.lock().unwrap().position > at + 4410);
+}

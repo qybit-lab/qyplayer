@@ -106,6 +106,16 @@ impl Shared {
         }
     }
 
+    /// The output device was disconnected: pause as if the user had paused,
+    /// without marking audio focus as lost.
+    pub fn on_device_lost(&self) {
+        let mut state = self.lock();
+        state.play_intent = false;
+        if let Some(commands) = &state.commands {
+            let _ = commands.send(Command::Pause);
+        }
+    }
+
     pub fn on_resume_hint(&self) {
         self.focus_lost.store(false, Release);
         let state = self.lock();
