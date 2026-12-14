@@ -538,3 +538,31 @@ fn system_underflows_reach_the_snapshot() {
     // The count is polled about twice a second.
     pump_until(1500, |s| s.playing > 0 && s.system_underruns >= base + 4.0);
 }
+
+#[test]
+fn title_follows_the_audio_still_in_system_buffers() {
+    let _fixture = Fixture::start();
+    wav(0, 44100, 16);
+    wav(1, 44100, 16);
+    {
+        let mut d = DRIVER.lock().unwrap();
+        d.lag = 11_025;
+        d.realtime = true;
+    }
+    qy_play(23, 2, 0);
+    pump_until(3000, |_| Player::global().shared.lock().track == 1);
+    // The stream went on, but the last quarter second of track 0 is still queued.
+    let tail = snapshot();
+    assert_eq!(tail.track, 0);
+    assert_eq!(tail.source_rate, 44100);
+    assert!(
+        (700.0..=1000.0).contains(&tail.position_ms),
+        "{} ms",
+        tail.position_ms
+    );
+    let next = pump_until(1000, |s| s.track == 1);
+    assert!(next.position_ms < 300.0, "{} ms", next.position_ms);
+    // A user skip is heard at once: no tail is shown.
+    qy_command(2, 0);
+    assert_eq!(snapshot().track, 0);
+}

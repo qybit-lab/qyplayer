@@ -120,12 +120,23 @@ impl TrackSource for Source {
     }
 }
 
+/// Where the previous track ended when the stream went straight on to the next.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Tail {
+    pub track: u32,
+    pub end: u64,
+    pub source: Option<qy_pcm_format::SourceFormat>,
+}
+
 #[derive(Default)]
 pub(crate) struct State {
     pub generation: u32,
     pub track: u32,
     pub count: u32,
     pub status: Option<Status>,
+    /// The previous track while its tail is still in system buffers, see
+    /// `ffi::heard`.
+    pub tail: Option<Tail>,
     pub error: String,
     pub running: bool,
     pub order: Order,
@@ -339,6 +350,7 @@ impl Player {
         state.pending = None;
         state.running = false;
         state.status = None;
+        state.tail = None;
         self.shared.visual.clear();
         if let Some(commands) = &state.commands {
             let _ = commands.send(Command::Stop);
@@ -350,6 +362,7 @@ impl Player {
             let _ = commands.send(Command::Stop);
         }
         state.pending = Some(request);
+        state.tail = None;
         state.diagnostic.clear();
         if request.paused && state.track == request.track {
             if let Some(s) = &mut state.status {
@@ -460,6 +473,29 @@ fn run(shared: Arc<Shared>, rx: mpsc::Receiver<()>) {
                                     || old.skipped_tracks != status.skipped_tracks
                                     || old.user_seeks != status.user_seeks
                             });
+                            state.tail = match state.status {
+                                // Same stream, next track: the old tail is still queued.
+                                Some(old)
+                                    if old.track != status.track
+                                        && old.device.is_some()
+                                        && old.device == status.device
+                                        && old.user_seeks == status.user_seeks =>
+                                {
+                                    Some(Tail {
+                                        track: state.track,
+                                        end: old.position_frames,
+                                        source: old.source,
+                                    })
+                                }
+                                Some(old)
+                                    if old.track == status.track
+                                        && old.device == status.device
+                                        && old.user_seeks == status.user_seeks =>
+                                {
+                                    state.tail
+                                }
+                                _ => None,
+                            };
                             state.status = Some(*status);
                             if status.track < request.count {
                                 state.track = order.index(status.track, request.track);
@@ -505,6 +541,7 @@ fn run(shared: Arc<Shared>, rx: mpsc::Receiver<()>) {
                 };
                 state.track = track;
                 state.status = None;
+                state.tail = None;
                 state.pending = Some(Request {
                     track,
                     frame: 0,

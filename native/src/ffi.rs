@@ -114,9 +114,12 @@ extern "C" fn qy_snapshot(
 ) {
     let player = Player::global();
     let state = player.shared.lock();
+    let heard = state
+        .status
+        .map(|status| heard(&player.shared, &state, status));
     *out = Snapshot {
         generation: state.generation,
-        track: state.track,
+        track: heard.map_or(state.track, |h| h.track),
         loaded: state.loaded.into(),
         running: state.running.into(),
         playing: (state.running
@@ -138,18 +141,18 @@ extern "C" fn qy_snapshot(
         },
         ..Default::default()
     };
-    if let Some(status) = state.status {
+    if let (Some(status), Some(heard)) = (state.status, heard) {
         out.underruns = status.underrun_events as f64;
-        if let Some(source) = status.source {
+        if let Some(source) = heard.source {
             out.source_rate = source.sample_rate();
             out.source_bits = source.bits().into();
             out.source_channels = source.channels().into();
             out.source_float = source.encoding().float_bits().is_some().into();
             out.lossy = source.is_lossy().into();
             let frames_to_ms = 1000.0 / f64::from(source.sample_rate());
-            out.position_ms = heard_frames(&player.shared, status) as f64 * frames_to_ms;
+            out.position_ms = heard.frames as f64 * frames_to_ms;
             if let Ok(facts) = player.shared.decoding.facts.lock()
-                && let Some(file) = facts.get(&state.track)
+                && let Some(file) = facts.get(&heard.track)
             {
                 out.file_rate = file.rate;
                 out.file_bits = file.bits;
@@ -188,15 +191,39 @@ extern "C" fn qy_snapshot(
     copy_text(diagnostic, &state.diagnostic);
 }
 
-/// The playback position as heard: frames handed to OHAudio minus those still
-/// in system buffers. Progress, lyrics and the pulse all use this clock.
-fn heard_frames(shared: &crate::player::Shared, status: qy_player::Status) -> u64 {
+/// What is being heard: the track, its format and its position, after
+/// subtracting the frames still in system buffers. When the stream went straight
+/// on to the next track and those buffers still hold the previous track's tail,
+/// this is the previous track. Title, progress, lyrics and the pulse all use it.
+#[derive(Clone, Copy)]
+struct Heard {
+    track: u32,
+    source: Option<qy_pcm_format::SourceFormat>,
+    frames: u64,
+}
+
+fn heard(
+    shared: &crate::player::Shared,
+    state: &crate::player::State,
+    status: qy_player::Status,
+) -> Heard {
+    let current = |frames| Heard {
+        track: state.track,
+        source: status.source,
+        frames,
+    };
     if status.device.is_none() {
-        return status.position_frames;
+        return current(status.position_frames);
     }
-    status
-        .position_frames
-        .saturating_sub(shared.backlog.load(Relaxed))
+    let backlog = shared.backlog.load(Relaxed);
+    match state.tail {
+        Some(tail) if status.position_frames < backlog => Heard {
+            track: tail.track,
+            source: tail.source,
+            frames: tail.end.saturating_sub(backlog - status.position_frames),
+        },
+        _ => current(status.position_frames.saturating_sub(backlog)),
+    }
 }
 
 fn copy_text(out: &mut [c_char; 768], text: &str) {
@@ -227,10 +254,8 @@ extern "C" fn qy_visual(out: &mut [f32; WINDOW]) -> u32 {
                 && status.active
                 && !status.paused =>
         {
-            player
-                .shared
-                .visual
-                .read(state.track, heard_frames(&player.shared, status), out)
+            let heard = heard(&player.shared, &state, status);
+            player.shared.visual.read(heard.track, heard.frames, out)
         }
         _ => 0,
     }
