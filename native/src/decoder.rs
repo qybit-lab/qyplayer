@@ -18,7 +18,6 @@ use facts::Integrity;
 pub(crate) use facts::TrackFacts;
 use md5::{Digest, Md5};
 mod mp3;
-use mp3::Mp3;
 
 #[derive(Default, PartialEq)]
 enum Codec {
@@ -36,7 +35,7 @@ pub(crate) struct DecodedTracks {
 
 pub(crate) struct FormatsDecoder {
     builtin: AutoDecoder,
-    mp3: Mp3,
+    mp3: qy_codec_mp3::Mp3Decoder,
     codec: Codec,
     tag_offset: u64,
     tag_jump: Option<u64>,
@@ -57,7 +56,7 @@ impl FormatsDecoder {
         Ok((
             Self {
                 builtin,
-                mp3: Mp3::new()?,
+                mp3: mp3::new(window)?,
                 codec: Codec::Unknown,
                 tag_offset: 0,
                 tag_jump: None,
@@ -99,8 +98,8 @@ impl FormatsDecoder {
             && let Ok(mut all) = tracks.facts.lock()
             && let Some(facts) = all.get_mut(&tracks.current.load(Relaxed))
         {
-            facts.skipped_bytes = self.mp3.skipped_bytes();
-            facts.bad_frames = self.mp3.bad_frames();
+            facts.tail_shortfall = self.mp3.tail_shortfall();
+            facts.trailing_data = self.mp3.trailing_data();
         }
     }
 
@@ -293,10 +292,16 @@ impl Decoder for FormatsDecoder {
 
 impl Resources for FormatsDecoder {
     fn capacity_rejection(&self) -> Option<CapabilityError> {
-        self.builtin.capacity_rejection()
+        match self.codec {
+            Codec::Mp3 => self.mp3.capacity_rejection(),
+            _ => self.builtin.capacity_rejection(),
+        }
     }
     fn demand(&self) -> Option<DecoderDemand> {
-        self.builtin.demand()
+        match self.codec {
+            Codec::Mp3 => self.mp3.demand(),
+            _ => self.builtin.demand(),
+        }
     }
     fn repair_count(&self) -> usize {
         self.builtin.repair_count()

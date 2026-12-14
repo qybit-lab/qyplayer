@@ -25,10 +25,10 @@ pub(crate) struct TrackFacts {
     pub channels: u32,
     pub reference: Option<[u8; 16]>,
     pub integrity: Integrity,
-    /// MP3 only: bytes skipped between frames to regain sync.
-    pub skipped_bytes: u64,
-    /// MP3 only: frames with a valid header that could not be decoded.
-    pub bad_frames: u32,
+    /// MP3 only: samples the LAME end declares beyond the last decodable one.
+    pub tail_shortfall: u64,
+    /// MP3 only: the Xing frame count was complete and data followed it.
+    pub trailing_data: bool,
 }
 
 impl TrackFacts {

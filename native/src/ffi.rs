@@ -64,8 +64,8 @@ struct Snapshot {
     duration_ms: f64,
     underruns: f64,
     queued: f64,
-    skipped_bytes: f64,
-    bad_frames: f64,
+    mp3_shortfall: f64,
+    mp3_trailing: f64,
 }
 
 // `QySnapshot` in module.cpp mirrors this layout field by field, and the
@@ -151,8 +151,8 @@ extern "C" fn qy_snapshot(
                 out.file_channels = file.channels;
                 out.file_bytes = file.bytes as f64;
                 out.duration_ms = file.frames as f64 * frames_to_ms;
-                out.skipped_bytes = file.skipped_bytes as f64;
-                out.bad_frames = f64::from(file.bad_frames);
+                out.mp3_shortfall = file.tail_shortfall as f64;
+                out.mp3_trailing = f64::from(u8::from(file.trailing_data));
             }
         }
         if let Some(output) = status.device {

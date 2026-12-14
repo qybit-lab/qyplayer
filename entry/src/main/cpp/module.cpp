@@ -18,7 +18,7 @@ struct QySnapshot {
     uint32_t sourceRate, sourceBits, sourceChannels, sourceFloat, lossy;
     uint32_t outputRate, outputBits, outputFloat;
     uint32_t fileRate, fileBits, fileChannels, readRate, readChannels, readSample, streamId, streamEffect;
-    double fileBytes, positionMs, durationMs, underruns, queued, skippedBytes, badFrames;
+    double fileBytes, positionMs, durationMs, underruns, queued, mp3Shortfall, mp3Trailing;
 };
 
 // Mirrors `Snapshot` and `WINDOW` in native/src/ffi.rs, which asserts the same numbers.
@@ -237,8 +237,8 @@ napi_value Snapshot(napi_env env, napi_callback_info)
     SetNumber(env, out, "durationMs", snap.durationMs);
     SetNumber(env, out, "underruns", snap.underruns);
     SetNumber(env, out, "queued", snap.queued);
-    SetNumber(env, out, "skippedBytes", snap.skippedBytes);
-    SetNumber(env, out, "badFrames", snap.badFrames);
+    SetNumber(env, out, "mp3Shortfall", snap.mp3Shortfall);
+    SetNumber(env, out, "mp3Trailing", snap.mp3Trailing);
     SetText(env, out, "error", error);
     SetText(env, out, "diagnostic", diagnostic);
     return out;

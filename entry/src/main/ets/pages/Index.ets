@@ -736,11 +736,11 @@ struct Index {
               .fontColor(this.status?.integrity === 4 ? '#FFAB89' : this.status?.integrity === 3 ? this.tint() : DIM)
           }.width('100%').padding({ left: 41, bottom: 5 })
         }
-        if (this.status?.skippedBytes || this.status?.badFrames) {
+        if (this.status?.mp3Shortfall) {
           Row({ space: 7 }) {
             Text('MP3').fontSize(10).fontFamily('monospace').fontColor(DIM)
-            Text('失步跳过 ' + (this.status?.skippedBytes ?? 0) + ' 字节 · 丢弃 ' +
-              (this.status?.badFrames ?? 0) + ' 个损坏帧').fontSize(12).layoutWeight(1).fontColor('#FFAB89')
+            Text('结尾比文件声明短 ' + (this.status?.mp3Shortfall ?? 0) + ' 个样本（剪切过的文件），未补出')
+              .fontSize(12).layoutWeight(1).fontColor(DIM)
           }.width('100%').padding({ left: 41, bottom: 5 })
         }
         this.LinkStep(3)

@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HAP = ROOT / "entry/build/default/outputs/default/entry-default-unsigned.hap"
 LIBS = {"libs/arm64-v8a/libqy.so", "libs/arm64-v8a/libc++_shared.so"}
 FILES = (
-    ".gitignore", "LICENSE", "LICENSE-MPL-2.0", "NOTICE", "hvigor/hvigor-config.json5",
+    ".gitignore", "LICENSE", "NOTICE", "hvigor/hvigor-config.json5",
     "hvigorfile.ts", "oh-package.json5", "entry/hvigorfile.ts", "entry/oh-package.json5",
     "entry/oh-package-lock.json5", "entry/src/main/module.json5",
     "entry/src/main/cpp/types/libqy/index.d.ts", "entry/src/main/cpp/types/libqy/oh-package.json5",
