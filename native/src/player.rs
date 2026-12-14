@@ -164,6 +164,9 @@ pub(crate) struct Shared {
     /// Frames handed to OHAudio but not yet heard, see `Pending::measure_backlog`.
     pub backlog: AtomicU64,
     pub estimated_drains: AtomicU64,
+    /// Least queued audio seen since the last play request, in ms plus one;
+    /// 0 before any measurement. See `Callback::queue_low`.
+    queue_low: AtomicU64,
     pub visual: Arc<Visual>,
     pub decoding: Arc<DecodedTracks>,
     pub focus_lost: AtomicBool,
@@ -171,6 +174,17 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
+    pub fn note_queue_low(&self, ms: u64) {
+        let _ = self.queue_low.fetch_update(Relaxed, Relaxed, |old| {
+            (old == 0 || ms + 1 < old).then_some(ms + 1)
+        });
+    }
+
+    /// Least queued audio in ms since the last play request, if measured.
+    pub fn queue_low_ms(&self) -> Option<u64> {
+        self.queue_low.load(Relaxed).checked_sub(1)
+    }
+
     pub fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|error| error.into_inner())
     }
@@ -230,6 +244,7 @@ impl Player {
         }
         self.shared.focus_lost.store(false, Release);
         self.shared.visual.clear();
+        self.shared.queue_low.store(0, Relaxed);
         let mut state = self.shared.lock();
         state.generation = generation;
         state.count = count;

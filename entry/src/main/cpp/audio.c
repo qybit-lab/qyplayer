@@ -152,29 +152,62 @@ int64_t qy_oh_presented(OH_AudioRenderer *renderer, int32_t rate)
     return frames + elapsed * rate / 1000000000LL;
 }
 
+static int32_t stream_info(int32_t rate, int32_t channels, int32_t sample, OH_AudioStreamManager **manager,
+    OH_AudioStreamInfo *info)
+{
+    const OH_AudioStream_SampleFormat formats[] = {
+        AUDIOSTREAM_SAMPLE_U8, AUDIOSTREAM_SAMPLE_S16LE, AUDIOSTREAM_SAMPLE_S24LE,
+        AUDIOSTREAM_SAMPLE_S32LE, AUDIOSTREAM_SAMPLE_F32LE,
+    };
+    *manager = NULL;
+    if (sample < 1 || sample >= (int32_t)(sizeof(formats) / sizeof(formats[0])) || rate <= 0 ||
+        (channels != 1 && channels != 2) ||
+        OH_AudioManager_GetAudioStreamManager(manager) != AUDIOCOMMON_RESULT_SUCCESS || *manager == NULL) {
+        return -1;
+    }
+    info->samplingRate = rate;
+    info->channelLayout = channels == 1 ? CH_LAYOUT_MONO : CH_LAYOUT_STEREO;
+    info->encodingType = AUDIOSTREAM_ENCODING_TYPE_RAW;
+    info->sampleFormat = formats[sample];
+    return 0;
+}
+
 // Whether the system can play this PCM format to the current output device
 // without its mixer (direct playback, API 26.0.0). This states what the system
 // supports for the format and device, not which path a stream took.
 // 1 yes, 0 no, -1 unknown.
 int32_t qy_oh_direct_supported(int32_t rate, int32_t channels, int32_t sample)
 {
-    const OH_AudioStream_SampleFormat formats[] = {
-        AUDIOSTREAM_SAMPLE_U8, AUDIOSTREAM_SAMPLE_S16LE, AUDIOSTREAM_SAMPLE_S24LE,
-        AUDIOSTREAM_SAMPLE_S32LE, AUDIOSTREAM_SAMPLE_F32LE,
-    };
-    OH_AudioStreamManager *manager = NULL;
-    if (sample < 1 || sample >= (int32_t)(sizeof(formats) / sizeof(formats[0])) || rate <= 0 ||
-        (channels != 1 && channels != 2) ||
-        OH_AudioManager_GetAudioStreamManager(&manager) != AUDIOCOMMON_RESULT_SUCCESS || manager == NULL) {
+    OH_AudioStreamManager *manager;
+    OH_AudioStreamInfo info;
+    if (stream_info(rate, channels, sample, &manager, &info) != 0) {
         return -1;
     }
-    OH_AudioStreamInfo info = {
-        .samplingRate = rate,
-        .channelLayout = channels == 1 ? CH_LAYOUT_MONO : CH_LAYOUT_STEREO,
-        .encodingType = AUDIOSTREAM_ENCODING_TYPE_RAW,
-        .sampleFormat = formats[sample],
-    };
     return OH_AudioStreamManager_IsDirectPlaybackSupported(manager, &info, AUDIOSTREAM_USAGE_MUSIC) ? 1 : 0;
+}
+
+// Whether the system has a low-power (offload) path for this format and device
+// (API 26.0.0). The system decides when to use it, typically with the screen
+// off; an app cannot request it. 1 yes, 0 no, -1 unknown.
+int32_t qy_oh_offload_supported(int32_t rate, int32_t channels, int32_t sample)
+{
+    OH_AudioStreamManager *manager;
+    OH_AudioStreamInfo info;
+    if (stream_info(rate, channels, sample, &manager, &info) != 0) {
+        return -1;
+    }
+    return OH_AudioStreamManager_IsOffloadPlaybackSupported(manager, &info, AUDIOSTREAM_USAGE_MUSIC) ? 1 : 0;
+}
+
+// The route's latency estimate in milliseconds, -1 if unavailable.
+int32_t qy_oh_latency_ms(OH_AudioRenderer *renderer)
+{
+    int32_t latency = 0;
+    if (OH_AudioRenderer_GetLatency(renderer, AUDIOSTREAM_LATENCY_TYPE_ALL, &latency) != AUDIOSTREAM_SUCCESS ||
+        latency < 0) {
+        return -1;
+    }
+    return latency;
 }
 
 // Only called once per drain on the stream worker. Account for callback buffering

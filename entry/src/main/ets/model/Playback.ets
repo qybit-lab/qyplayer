@@ -68,6 +68,13 @@ export function directLabel(direct: number): string {
   return '未知';
 }
 
+/** Offload is used at the system's discretion, typically with the screen off. */
+export function offloadLabel(offload: number): string {
+  if (offload === 2) { return '支持（由系统决定何时使用，通常在熄屏时）'; }
+  if (offload === 1) { return '不支持'; }
+  return '未知';
+}
+
 export function streamEffectLabel(mode: number): string {
   if (mode === 1) { return '流音效已关闭'; }
   if (mode === 2) { return '流音效为系统默认'; }
@@ -405,14 +412,14 @@ class Playback {
       '流读回 ' + state.readRate + ' Hz / 格式码 ' + state.readSample + ' / ' + state.readChannels + ' 声道',
       '输出请求 OHAudio ' + state.outputRate + ' Hz / ' + state.outputBits + ' bit',
       '建流时 ' + streamEffectLabel(state.streamEffect),
-      '直通输出 ' + directLabel(state.direct),
+      '直通输出 ' + directLabel(state.direct) + ' · 低功耗通路 ' + offloadLabel(state.offload),
       '系统空间音频 ' + (AppStorage.get<boolean>('qySpatial') ? '开启' : '未开启或未知'),
       '最近的问题 ' + (state.noticeSeq ? '第 ' + (state.noticeTrack + 1) + ' 首 · ' + problemText(state.noticeKind, state.noticeValue) : '无'),
       '错误详情 ' + (state.error || '无'),
       '播放设备类型 ' + (AppStorage.get<string>('qyRoute') || '未报告'),
       '最终硬件参数 未确认',
       '封面律动 ' + (AppStorage.get<string>('qyPulseReport') || '尚未采集'),
-      '队列帧数 ' + state.queued,
+      '队列帧数 ' + state.queued + ' · 本次播放最低余量 ' + (state.queueLowMs >= 0 ? state.queueLowMs + ' ms' : '未测得'),
       '软件欠载 ' + state.underruns + ' · 系统音频服务欠载 ' + state.systemUnderruns,
       '进程 RSS 峰值 KiB ' + native.peakRss(),
       '可视化偏好 ' + (AppStorage.get<boolean>('qyMotion') === false ? '静态' : '动态'),

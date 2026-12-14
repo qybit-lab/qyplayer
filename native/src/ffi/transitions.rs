@@ -21,6 +21,10 @@ struct Driver {
     realtime: bool,
     /// What the simulated audio service reports as its own underflows.
     system_underflows: i64,
+    /// Only this OHAudio sample format reports direct playback (0: all).
+    direct_only: i32,
+    /// What the route reports as its latency.
+    latency_ms: i32,
     streams: Vec<(i32, Vec<u8>)>,
 }
 static DRIVER: std::sync::LazyLock<Mutex<Driver>> = std::sync::LazyLock::new(Mutex::default);
@@ -188,8 +192,17 @@ extern "C" fn underflows(_: *mut c_void) -> i64 {
     DRIVER.lock().unwrap().system_underflows
 }
 #[unsafe(export_name = "qy_oh_direct_supported")]
-extern "C" fn direct_supported(_: i32, _: i32, _: i32) -> i32 {
+extern "C" fn direct_supported(_: i32, _: i32, sample: i32) -> i32 {
+    let only = DRIVER.lock().unwrap().direct_only;
+    i32::from(only == 0 || only == sample)
+}
+#[unsafe(export_name = "qy_oh_offload_supported")]
+extern "C" fn offload_supported(_: i32, _: i32, _: i32) -> i32 {
     1
+}
+#[unsafe(export_name = "qy_oh_latency_ms")]
+extern "C" fn latency(_: *mut c_void) -> i32 {
+    DRIVER.lock().unwrap().latency_ms
 }
 #[unsafe(export_name = "qy_oh_position")]
 extern "C" fn position(_: *mut c_void) -> i64 {
@@ -202,8 +215,12 @@ fn test_path(track: u32) -> std::path::PathBuf {
 }
 
 fn wav(track: u32, rate: u32, bits: u16) {
+    wav_seconds(track, rate, bits, 1);
+}
+
+fn wav_seconds(track: u32, rate: u32, bits: u16, seconds: u32) {
     let stride = 2 * bits / 8;
-    let bytes = rate * u32::from(stride);
+    let bytes = seconds * rate * u32::from(stride);
     let mut file = b"RIFF".to_vec();
     file.extend((bytes + 36).to_le_bytes());
     file.extend(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
@@ -565,4 +582,41 @@ fn title_follows_the_audio_still_in_system_buffers() {
     // A user skip is heard at once: no tail is shown.
     qy_command(2, 0);
     assert_eq!(snapshot().track, 0);
+}
+
+#[test]
+fn a_lossless_container_the_system_plays_directly_is_preferred() {
+    let _fixture = Fixture::start();
+    wav(0, 44100, 16);
+    // Only S32LE reports direct playback: the 16-bit file goes out padded.
+    DRIVER.lock().unwrap().direct_only = 3;
+    qy_play(24, 1, 0);
+    let playing = pump_until(1500, |s| s.playing > 0);
+    assert_eq!((playing.output_bits, playing.direct), (32, 2));
+    pump_until(3000, |s| s.running == 0);
+    let streams = std::mem::take(&mut DRIVER.lock().unwrap().streams);
+    let raw = std::fs::read(test_path(0)).unwrap()[44..].to_vec();
+    let padded: Vec<u8> = raw
+        .chunks_exact(2)
+        .flat_map(|s| [0, 0, s[0], s[1]])
+        .collect();
+    assert_eq!(streams.len(), 1);
+    assert!(streams[0].1 == padded);
+}
+
+#[test]
+fn backlog_beyond_a_second_is_kept_when_the_route_reports_that_latency() {
+    let _fixture = Fixture::start();
+    wav_seconds(0, 44100, 16, 3);
+    {
+        let mut d = DRIVER.lock().unwrap();
+        d.lag = 66_150;
+        d.latency_ms = 2000;
+        d.realtime = true;
+    }
+    qy_play(25, 1, 0);
+    let heard = pump_until(3000, |s| s.playing > 0 && s.position_ms > 200.0);
+    assert_eq!(Player::global().shared.backlog.load(Relaxed), 66_150);
+    assert_eq!(heard.offload, 2);
+    assert!(heard.queue_low_ms >= 0.0);
 }

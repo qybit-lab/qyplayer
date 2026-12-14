@@ -63,6 +63,7 @@ struct Snapshot {
     notice_track: u32,
     notice_kind: u32,
     notice_value: u32,
+    offload: u32,
     file_bytes: f64,
     position_ms: f64,
     duration_ms: f64,
@@ -71,12 +72,14 @@ struct Snapshot {
     mp3_shortfall: f64,
     mp3_trailing: f64,
     system_underruns: f64,
+    /// Least queued audio since the last play request in ms, -1 if not measured.
+    queue_low_ms: f64,
 }
 
 // `QySnapshot` in module.cpp mirrors this layout field by field, and the
 // visual window is `QY_SPECTRUM_WINDOW` there. Both sides assert the same
 // numbers, so a field added on one side only fails to compile.
-const _: () = assert!(std::mem::size_of::<Snapshot>() == 192);
+const _: () = assert!(std::mem::size_of::<Snapshot>() == 200);
 const _: () = assert!(std::mem::offset_of!(Snapshot, file_bytes) == 128);
 const _: () = assert!(WINDOW == 512);
 
@@ -134,6 +137,7 @@ extern "C" fn qy_snapshot(
         estimated_drains: player.shared.estimated_drains.load(Relaxed) as u32,
         skipped: state.status.map_or(0, |s| s.skipped_tracks),
         system_underruns: player.shared.system_underflows.load(Relaxed) as f64,
+        queue_low_ms: player.shared.queue_low_ms().map_or(-1.0, |ms| ms as f64),
         queued: if state.status.is_some_and(|s| s.device.is_some()) {
             player.shared.queued.load(Relaxed) as f64
         } else {
@@ -176,6 +180,7 @@ extern "C" fn qy_snapshot(
                 out.stream_id = device.stream_id;
                 out.stream_effect = device.stream_effect;
                 out.direct = device.direct;
+                out.offload = device.offload;
             }
             out.output_bits = output.container_bits().into();
             out.output_float = output.encoding().float_bits().is_some().into();

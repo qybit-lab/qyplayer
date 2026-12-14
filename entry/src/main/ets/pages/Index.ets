@@ -703,8 +703,12 @@ struct Index {
     if (step === 2) { return '自有解码器  ·  ' + this.channels(s?.sourceChannels); }
     if (step === 3) {
       if (!s?.readRate) { return '尚未建立输出'; }
-      const path = s.direct === 2 ? '设备支持直通，可绕过系统混音' :
+      let path = s.direct === 2 ? '设备支持直通，可绕过系统混音' :
         s.direct === 1 ? '经系统混音' : '是否直通未知';
+      if (s.direct === 2 && !s.sourceFloat && s.outputBits > s.sourceBits) {
+        // The direct-capable container was chosen; pack only pads the low bits.
+        path += '（补零至 ' + s.outputBits + ' bit）';
+      }
       // Only an exception is worth a word: effects still applied by the system.
       return s.streamEffect === 1 ? path + '  ·  原采样率，未改变样本' : path + '  ·  系统音效可能仍在生效';
     }

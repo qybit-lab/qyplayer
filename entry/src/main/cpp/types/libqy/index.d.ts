@@ -41,6 +41,10 @@ export interface NativeStatus {
   mp3Trailing: number;
   /** Underflows counted by the system audio service (all streams of this process). */
   systemUnderruns: number;
+  /** Low-power (offload) path for this format and device: 2 yes, 1 no, 0 unknown. */
+  offload: number;
+  /** Least queued audio since the last play request in ms, -1 if not measured. */
+  queueLowMs: number;
   error: string;
   diagnostic: string;
 }

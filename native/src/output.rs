@@ -37,6 +37,8 @@ unsafe extern "C" {
     fn qy_oh_presented(renderer: *mut c_void, rate: i32) -> i64;
     fn qy_oh_underflows(renderer: *mut c_void) -> i64;
     fn qy_oh_direct_supported(rate: i32, channels: i32, sample: i32) -> i32;
+    fn qy_oh_offload_supported(rate: i32, channels: i32, sample: i32) -> i32;
+    fn qy_oh_latency_ms(renderer: *mut c_void) -> i32;
     fn qy_oh_tail_wait_ms(renderer: *mut c_void, rate: i32) -> i32;
     fn qy_oh_close(renderer: *mut c_void) -> i32;
 }
@@ -51,6 +53,9 @@ pub(crate) struct Readback {
     /// Whether the system can play this format to the current device without
     /// its mixer (OHAudio direct playback): 2 yes, 1 no, 0 unknown.
     pub direct: u32,
+    /// Whether the system has a low-power (offload) path for this format and
+    /// device, used at its discretion (typically with the screen off): same codes.
+    pub offload: u32,
 }
 
 pub(crate) struct Output(pub Arc<Shared>);
@@ -84,6 +89,9 @@ pub(crate) struct Pending {
     negotiation: Negotiation<Attempt>,
     format: DeviceFormat,
     shared: Arc<Shared>,
+    /// Largest plausible backlog in frames: a second plus the route latency.
+    /// Offload and wireless routes can hold more than a second.
+    backlog_cap: u64,
 }
 
 // The renderer handle is moved from its builder to one owning worker thread.
@@ -100,6 +108,9 @@ struct Callback {
     last_media_frame: AtomicU64,
     packets: AtomicU64,
     queued: AtomicU64,
+    /// Fewest frames left in the queue after a full write, outside EOF: the
+    /// headroom the producer kept. Shortages are counted as underruns instead.
+    queue_low: AtomicU64,
 }
 
 // data is installed before start, owned by the serial OHAudio writer until
@@ -122,13 +133,44 @@ fn sample_enum(format: DeviceFormat) -> i32 {
     }
 }
 
+fn support_code(answer: i32) -> u32 {
+    match answer {
+        1 => 2,
+        0 => 1,
+        _ => 0,
+    }
+}
+
+/// The lossless candidates, with the first one the system can play without its
+/// mixer moved to the front. Every candidate keeps each sample exactly (`pack`
+/// only pads a wider container), so this changes the route, never the data.
+fn by_preference(source: SourceFormat) -> Vec<(DeviceFormat, u32)> {
+    let mut formats: Vec<_> = candidates(source)
+        .map(|format| {
+            let direct = support_code(unsafe {
+                qy_oh_direct_supported(
+                    format.sample_rate() as i32,
+                    i32::from(format.channels()),
+                    sample_enum(format),
+                )
+            });
+            (format, direct)
+        })
+        .collect();
+    if let Some(index) = formats.iter().position(|&(_, direct)| direct == 2) {
+        let preferred = formats.remove(index);
+        formats.insert(0, preferred);
+    }
+    formats
+}
+
 impl Backend for Output {
     type Attempt = Attempt;
     type Pending = Pending;
 
     fn open(&mut self, source: &SourceFormat) -> Result<Pending, OpenFailure<Attempt>> {
         let mut negotiation = Negotiation::new(*source);
-        for format in candidates(*source) {
+        for (format, direct) in by_preference(*source) {
             let callback = Box::new(Callback {
                 data: UnsafeCell::new(None),
                 frame_bytes: usize::from(format.block_align()),
@@ -139,6 +181,7 @@ impl Backend for Output {
                 last_media_frame: AtomicU64::new(0),
                 packets: AtomicU64::new(0),
                 queued: AtomicU64::new(0),
+                queue_low: AtomicU64::new(u64::MAX),
             });
             let mut renderer = null_mut();
             let (mut rate, mut channels, mut sample) = (0, 0, -1);
@@ -172,13 +215,18 @@ impl Backend for Output {
                 if result == 0 {
                     // Stream effect mode is independent of system mixing and device DSP.
                     let stream_effect = unsafe { qy_oh_disable_effects(renderer.as_ptr()) };
-                    let direct = match unsafe {
-                        qy_oh_direct_supported(requested_rate, requested_channels, requested_sample)
-                    } {
-                        1 => 2,
-                        0 => 1,
-                        _ => 0,
-                    };
+                    let offload = support_code(unsafe {
+                        qy_oh_offload_supported(
+                            requested_rate,
+                            requested_channels,
+                            requested_sample,
+                        )
+                    });
+                    let latency = unsafe { qy_oh_latency_ms(renderer.as_ptr()) };
+                    let rate_frames = u64::from(format.sample_rate());
+                    let backlog_cap = rate_frames
+                        + u64::try_from(latency)
+                            .map_or(0, |ms| ms.min(10_000) * rate_frames / 1000);
                     // Keep the successful OHAudio getter values separate from the request.
                     if let Ok(mut current) = self.0.readback.lock() {
                         *current = Some(Readback {
@@ -188,6 +236,7 @@ impl Backend for Output {
                             stream_id,
                             stream_effect,
                             direct,
+                            offload,
                         });
                     }
                     self.0.backlog.store(0, Relaxed);
@@ -198,6 +247,7 @@ impl Backend for Output {
                         negotiation,
                         format,
                         shared: self.0.clone(),
+                        backlog_cap,
                     });
                 }
                 if unsafe { qy_oh_close(renderer.as_ptr()) } != 0 {
@@ -349,6 +399,7 @@ impl Pending {
                 last_media_frame: AtomicU64::new(0),
                 packets: AtomicU64::new(0),
                 queued: AtomicU64::new(0),
+                queue_low: AtomicU64::new(u64::MAX),
             }),
         );
         Box::leak(old);
@@ -356,7 +407,7 @@ impl Pending {
 
     /// Frames handed to OHAudio that have not been heard yet: system buffers,
     /// device and Bluetooth latency. The UI clock subtracts them. Implausible
-    /// values (more than a second, e.g. right after a route change resets the
+    /// values (beyond `backlog_cap`, e.g. right after a route change resets the
     /// position) keep the previous estimate.
     fn measure_backlog(&self, renderer: *mut c_void) {
         let rate = self.format.sample_rate();
@@ -364,7 +415,7 @@ impl Pending {
         let written = self.callback.last_media_frame.load(Acquire);
         if let Ok(presented) = u64::try_from(presented) {
             let backlog = written.saturating_sub(presented);
-            if backlog <= u64::from(rate) {
+            if backlog <= self.backlog_cap {
                 self.shared.backlog.store(backlog, Relaxed);
             }
         }
@@ -422,6 +473,11 @@ impl Pending {
                 .store(self.callback.queued.load(Relaxed), Relaxed);
             if playing {
                 self.measure_backlog(renderer);
+            }
+            let low = self.callback.queue_low.load(Relaxed);
+            if low != u64::MAX {
+                self.shared
+                    .note_queue_low(low * 1000 / u64::from(self.format.sample_rate()));
             }
             polls = polls.wrapping_add(1);
             if polls.is_multiple_of(20) {
@@ -498,6 +554,9 @@ pub(crate) extern "C" fn qy_oh_write(cookie: *const c_void, buffer: *mut u8, byt
             let queued = data.consumer.available_frames();
             callback.queued.store(queued as u64, Relaxed);
             ctl.space_freed(queued);
+            if !eof && got == full {
+                callback.queue_low.fetch_min(queued as u64, Relaxed);
+            }
             // Advanced callbacks accept short writes. Never report synthesized
             // silence as valid media, even on shortage or a racing EOF.
             if !eof && got < full {
@@ -570,6 +629,7 @@ pub(crate) mod tests {
             last_media_frame: AtomicU64::new(0),
             packets: AtomicU64::new(0),
             queued: AtomicU64::new(0),
+            queue_low: AtomicU64::new(u64::MAX),
         };
         (producer, callback, ctl)
     }
