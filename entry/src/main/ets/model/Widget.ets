@@ -1,7 +1,9 @@
 import { formProvider } from '@kit.FormKit';
 import { image } from '@kit.ImageKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
+import { BusinessError } from '@kit.BasicServicesKit';
 import { bindingFor, CardState, closeFd, readForms, writeCard } from './Card';
+import { TrackDetails } from './Library';
 
 // Pushes the current song to the home screen cards when it changes. Only the
 // song and play state, not the position: cards are not meant for per-second
@@ -18,8 +20,28 @@ class Widget {
     this.dir = dir;
   }
 
-  show(title: string, artist: string, playing: boolean, cover?: image.PixelMap): void {
-    const key = title + '\n' + artist + '\n' + playing;
+  private updated: number = 0;
+  private failed: number = 0;
+  private lastError: string = '';
+  private forms: number = 0;
+
+  /** For the diagnostics export. */
+  report(): string {
+    return '已添加 ' + this.forms + ' 张 · 更新成功 ' + this.updated + ' · 失败 ' + this.failed +
+      (this.lastError ? ' · 最近错误 ' + this.lastError : '');
+  }
+
+  show(details: TrackDetails, playing: boolean, line: string, next: string): void {
+    const state = new CardState();
+    state.title = details.title || 'qyplayer';
+    state.artist = details.artist || details.album;
+    state.playing = playing;
+    state.accent = details.accent;
+    state.ambient = details.ambient;
+    state.line = line;
+    state.next = next;
+    const key = JSON.stringify(state);
+    const cover = details.cover;
     if (this.dir.length === 0 || (key === this.key && cover === this.cover)) {
       return;
     }
@@ -27,26 +49,27 @@ class Widget {
     const coverChanged = cover !== this.cover;
     this.cover = cover;
     // Serialize updates so an older cover never lands after a newer one.
-    this.busy = this.busy.then(() => this.push(title, artist, playing, coverChanged ? cover : undefined, coverChanged));
+    this.busy = this.busy.then(() => this.push(state, coverChanged ? cover : undefined, coverChanged));
   }
 
-  private async push(title: string, artist: string, playing: boolean,
-    cover: image.PixelMap | undefined, coverChanged: boolean): Promise<void> {
+  private async push(state: CardState, cover: image.PixelMap | undefined, coverChanged: boolean): Promise<void> {
     if (coverChanged) {
       this.coverName = cover !== undefined ? await this.saveCover(cover) : '';
     }
-    const state = new CardState();
-    state.title = title || 'qyplayer';
-    state.artist = artist;
-    state.playing = playing;
     state.cover = this.coverName;
     writeCard(this.dir, state);
-    for (const id of readForms(this.dir)) {
+    const ids = readForms(this.dir);
+    this.forms = ids.length;
+    for (const id of ids) {
       const binding = bindingFor(this.dir, state);
       try {
         await formProvider.updateForm(id, binding.data);
-      } catch (_) {
-        // A card removed while the app was not running: nothing to update.
+        this.updated++;
+      } catch (error) {
+        // Also a card removed while the app was not running.
+        this.failed++;
+        const code = (error as BusinessError).code;
+        this.lastError = code !== undefined ? String(code) : (error as Error).message;
       } finally {
         closeFd(binding.fd);
       }

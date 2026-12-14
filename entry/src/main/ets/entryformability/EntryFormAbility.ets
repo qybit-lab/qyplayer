@@ -9,8 +9,8 @@ export default class EntryFormAbility extends FormExtensionAbility {
   onAddForm(want: Want): formBindingData.FormBindingData {
     const dir = this.context.filesDir;
     const id = want.parameters?.[formInfo.FormParam.IDENTITY_KEY];
-    if (typeof id === 'string') {
-      addForm(dir, id);
+    if (typeof id === 'string' || typeof id === 'number') {
+      addForm(dir, String(id));
     }
     return bindingFor(dir, readCard(dir)).data;
   }

@@ -11,7 +11,15 @@ export class CardState {
   playing: boolean = false;
   /** Cover image file name in the files directory, or ''. */
   cover: string = '';
+  /** Colours taken from the cover. */
+  accent: string = '#F5C793';
+  ambient: string = '#27262C';
+  /** The lyric line being sung and the next one, '' without lyrics. */
+  line: string = '';
+  next: string = '';
 }
+
+const COLOR: RegExp = /^#[0-9A-Fa-f]{6}$/;
 
 const CARD: string = '/card.json';
 const FORMS: string = '/forms.json';
@@ -50,6 +58,10 @@ export function readCard(dir: string): CardState {
     if (typeof saved.artist === 'string') { state.artist = saved.artist; }
     state.playing = saved.playing === true;
     if (typeof saved.cover === 'string' && /^card-cover-[0-9]\.jpg$/.test(saved.cover)) { state.cover = saved.cover; }
+    if (typeof saved.accent === 'string' && COLOR.test(saved.accent)) { state.accent = saved.accent; }
+    if (typeof saved.ambient === 'string' && COLOR.test(saved.ambient)) { state.ambient = saved.ambient; }
+    if (typeof saved.line === 'string') { state.line = saved.line; }
+    if (typeof saved.next === 'string') { state.next = saved.next; }
   } catch (_) {
     // Fall back to the default card.
   }
@@ -111,6 +123,10 @@ export function bindingFor(dir: string, state: CardState): CardBinding {
     'artist': state.artist,
     'playing': state.playing,
     'coverName': fd >= 0 ? state.cover : '',
+    'accent': state.accent,
+    'ambient': state.ambient,
+    'line': state.line,
+    'next': state.next,
     'formImages': images
   };
   return new CardBinding(formBindingData.createFormBindingData(data), fd);

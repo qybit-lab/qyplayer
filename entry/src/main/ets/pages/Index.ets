@@ -910,7 +910,8 @@ struct Index {
       Blank()
       if (this.dynamic && !this.reduceMotion) {
         Pulse({ motionAllowed: this.foreground && this.screenOn && this.route === 'player' && this.panel === 'cover',
-          playing: this.status?.playing === 1, tint: this.tint(), identity: this.trackUri, look: this.pulseLook })
+          playing: this.status?.playing === 1, tint: this.tint(), identity: this.trackUri, look: this.pulseLook,
+          ambient: this.details?.ambient ?? '#27262C' })
       } else {
         Text(this.reduceMotion ? '已跟随系统减少动态效果' : '静态模式').height(50).fontSize(12).fontColor(MUTED)
       }

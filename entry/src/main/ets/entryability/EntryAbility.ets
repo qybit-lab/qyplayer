@@ -65,6 +65,13 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
+  // Swiping the app away destroys its window. With a background audio task
+  // the system may keep the process alive and the music would go on with no
+  // window to stop it, so stop here (the place is kept for the next start).
+  onWindowStageDestroy(): void {
+    playback.stopForExit();
+  }
+
   onForeground(): void {
     AppStorage.setOrCreate('qyForeground', true);
     this.readMotionPreference();

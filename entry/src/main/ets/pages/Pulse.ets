@@ -8,10 +8,14 @@ export struct Pulse {
   @Prop @Watch('sync') playing: boolean;
   @Prop @Watch('reset') identity: string;
   @Prop @Watch('draw') tint: string;
+  /** A second colour from the cover, for the particles' colour range. */
+  @Prop ambient: string = '#27262C';
   /** 'line' (default) or 'particles'. Both are driven by the same band levels. */
   @Prop @Watch('reset') look: string = 'line';
   /** Particles per second for the low, mid and high band emitters. */
   @State private rates: number[] = [0, 0, 0];
+  /** Slow average of each band, so a rise above it (a beat, an attack) shows as a burst. */
+  private averages: number[] = [0, 0, 0];
   @State private span: number = 0;
   private canvas: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
   private ready: boolean = false;
@@ -69,6 +73,7 @@ export struct Pulse {
     this.fallback = 0;
     this.points.fill(0);
     this.targets.fill(0);
+    this.averages = [0, 0, 0];
     this.draw();
   }
 
@@ -178,17 +183,21 @@ export struct Pulse {
     c.globalAlpha = 1;
   }
 
-  // Each band's level sets its emitter's rate; nothing is emitted in silence
-  // or while paused. Only changed rates are written back.
+  // Each band drives its emitter: a steady trickle from its level, and a burst
+  // when it rises above its own recent average (beats, attacks). Nothing is
+  // emitted in silence or while paused. Only changed rates are written back.
   private emit(): void {
     const v = this.points;
     const power = Math.sqrt(Math.max(0, v[3]));
-    const scale = [26, 34, 42];
+    const base = [10, 14, 18];
+    const burst = [140, 170, 200];
     let changed = false;
     const next = this.rates.slice();
     for (let i = 0; i < 3; i++) {
-      const level = power < 0.02 ? 0 : Math.max(0, Math.min(1, v[i])) * Math.min(1, power * 1.6);
-      const rate = Math.round(level * scale[i]);
+      const level = power < 0.02 ? 0 : Math.max(0, Math.min(1, v[i]));
+      const rise = Math.max(0, level - this.averages[i] - 0.03);
+      this.averages[i] += (level - this.averages[i]) * 0.06;
+      const rate = level === 0 ? 0 : Math.round(level * level * base[i] * 4 + rise * burst[i]);
       if (Math.abs(rate - next[i]) >= 2 || (rate === 0) !== (next[i] === 0)) {
         next[i] = rate;
         changed = true;
@@ -203,7 +212,7 @@ export struct Pulse {
     const width = Math.max(1, this.span);
     return [0, 1, 2].map((i: number): EmitterProperty => ({
       index: i, emitRate: this.rates[i],
-      position: { x: width * 0.12, y: 58 }, size: { width: width * 0.76, height: 4 }
+      position: { x: width * 0.06, y: 88 }, size: { width: width * 0.88, height: 6 }
     }));
   }
 
@@ -211,36 +220,45 @@ export struct Pulse {
     if (this.look === 'particles') {
       Particle({ particles: [
         {
+          // Low band: large, slow, cover colours.
           emitter: {
-            particle: { type: ParticleType.POINT, config: { radius: 2.6 }, count: 90, lifetime: 1900, lifetimeRange: 300 },
+            particle: { type: ParticleType.POINT, config: { radius: 3.2 }, count: 160, lifetime: 2200, lifetimeRange: 500 },
             emitRate: 0, shape: ParticleEmitterShape.RECTANGLE
           },
-          color: { range: [this.tint, this.tint] },
-          opacity: { range: [0.55, 0.75], updater: { type: ParticleUpdater.CURVE,
-            config: [{ from: 0.75, to: 0, startMillis: 0, endMillis: 1900, curve: Curve.EaseIn }] } },
-          velocity: { speed: [12, 24], angle: [258, 282] }
+          color: { range: [this.tint, this.ambient] },
+          opacity: { range: [0.7, 0.9], updater: { type: ParticleUpdater.CURVE,
+            config: [{ from: 0.9, to: 0, startMillis: 300, endMillis: 2200, curve: Curve.EaseIn }] } },
+          scale: { range: [0.8, 1.3], updater: { type: ParticleUpdater.CURVE,
+            config: [{ from: 1.3, to: 0.4, startMillis: 0, endMillis: 2200, curve: Curve.EaseOut }] } },
+          velocity: { speed: [10, 30], angle: [255, 285] }
         },
         {
+          // Mid band: the cover's accent towards warm white.
           emitter: {
-            particle: { type: ParticleType.POINT, config: { radius: 1.7 }, count: 110, lifetime: 1300, lifetimeRange: 200 },
+            particle: { type: ParticleType.POINT, config: { radius: 2.0 }, count: 200, lifetime: 1500, lifetimeRange: 300 },
             emitRate: 0, shape: ParticleEmitterShape.RECTANGLE
           },
-          color: { range: [this.tint, '#FFFFFF'] },
-          opacity: { range: [0.6, 0.85], updater: { type: ParticleUpdater.CURVE,
-            config: [{ from: 0.85, to: 0, startMillis: 0, endMillis: 1300, curve: Curve.EaseIn }] } },
-          velocity: { speed: [28, 46], angle: [250, 290] }
+          color: { range: [this.tint, '#FFE6C7'] },
+          opacity: { range: [0.75, 0.95], updater: { type: ParticleUpdater.CURVE,
+            config: [{ from: 0.95, to: 0, startMillis: 200, endMillis: 1500, curve: Curve.EaseIn }] } },
+          scale: { range: [0.7, 1.2], updater: { type: ParticleUpdater.CURVE,
+            config: [{ from: 1.2, to: 0.3, startMillis: 0, endMillis: 1500, curve: Curve.EaseOut }] } },
+          velocity: { speed: [30, 60], angle: [240, 300] }
         },
         {
+          // High band: small, fast sparks, cool white.
           emitter: {
-            particle: { type: ParticleType.POINT, config: { radius: 1.0 }, count: 130, lifetime: 850, lifetimeRange: 150 },
+            particle: { type: ParticleType.POINT, config: { radius: 1.1 }, count: 240, lifetime: 900, lifetimeRange: 200 },
             emitRate: 0, shape: ParticleEmitterShape.RECTANGLE
           },
-          color: { range: ['#FFFFFF', '#FFFFFF'] },
-          opacity: { range: [0.55, 0.8], updater: { type: ParticleUpdater.CURVE,
-            config: [{ from: 0.8, to: 0, startMillis: 0, endMillis: 850, curve: Curve.EaseIn }] } },
-          velocity: { speed: [52, 80], angle: [240, 300] }
+          color: { range: ['#FFFFFF', '#BFE3FF'] },
+          opacity: { range: [0.8, 1.0], updater: { type: ParticleUpdater.CURVE,
+            config: [{ from: 1.0, to: 0, startMillis: 100, endMillis: 900, curve: Curve.EaseIn }] } },
+          scale: { range: [0.6, 1.4], updater: { type: ParticleUpdater.CURVE,
+            config: [{ from: 1.4, to: 0.2, startMillis: 0, endMillis: 900, curve: Curve.Linear }] } },
+          velocity: { speed: [60, 110], angle: [225, 315] }
         }
-      ] }).width('100%').height(64).emitter(this.emitters())
+      ] }).width('100%').height(96).emitter(this.emitters())
         .onAreaChange((_old: Area, area: Area) => { this.span = Number(area.width); })
         .onAppear(() => {
           this.ready = true;
