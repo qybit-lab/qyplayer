@@ -8,6 +8,8 @@ export class Line {
   }
 }
 
+// [offset:N] follows the common LRC convention: a positive value makes the
+// lyrics appear sooner, so it is subtracted from every timestamp.
 export function parseLrc(contents: string): Line[] {
   const lines: Line[] = [];
   const offsetTag = /\[offset\s*:\s*([+-]?\d+)\s*\]/i.exec(contents);
@@ -17,14 +19,13 @@ export function parseLrc(contents: string): Line[] {
   }
   for (const row of contents.replace(/^\uFEFF/, '').split(/\r\n|\n|\r/)) {
     const tags = /\[(\d{1,5}):([0-5]\d)(?:[.:](\d{1,3}))?\]/g;
+    // A timestamp without text marks a pause, e.g. an instrumental break;
+    // keep it so that the previous line stops being highlighted.
     const text = row.replace(tags, '').trim();
-    if (!text) {
-      continue;
-    }
     let tag = tags.exec(row);
     while (tag !== null) {
       const fraction = tag[3] ?? '';
-      const time = (Number(tag[1]) * 60 + Number(tag[2])) * 1000 + Number(fraction.padEnd(3, '0')) + offset;
+      const time = (Number(tag[1]) * 60 + Number(tag[2])) * 1000 + Number(fraction.padEnd(3, '0')) - offset;
       if (Number.isSafeInteger(time)) {
         lines.push(new Line(Math.max(0, time), text));
       }
@@ -36,7 +37,12 @@ export function parseLrc(contents: string): Line[] {
   for (const line of lines) {
     const previous = merged[merged.length - 1];
     if (previous !== undefined && previous.time === line.time) {
-      if (previous.text !== line.text) {
+      if (!line.text) {
+        continue;
+      }
+      if (!previous.text) {
+        merged[merged.length - 1] = line;
+      } else if (previous.text !== line.text) {
         merged[merged.length - 1] = new Line(line.time, previous.text + '\n' + line.text);
       }
     } else {

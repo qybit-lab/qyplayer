@@ -31,6 +31,8 @@ export interface NativeStatus {
   durationMs: number;
   underruns: number;
   queued: number;
+  mp3Shortfall: number;
+  mp3Trailing: number;
   error: string;
   diagnostic: string;
 }

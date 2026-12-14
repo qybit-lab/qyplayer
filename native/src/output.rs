@@ -3,7 +3,7 @@ use std::cell::UnsafeCell;
 use std::ffi::c_void;
 use std::ptr::{NonNull, null_mut};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI32, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering::*};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -34,6 +34,7 @@ unsafe extern "C" {
     fn qy_oh_start(renderer: *mut c_void) -> i32;
     fn qy_oh_pause(renderer: *mut c_void) -> i32;
     fn qy_oh_position(renderer: *mut c_void) -> i64;
+    fn qy_oh_presented(renderer: *mut c_void, rate: i32) -> i64;
     fn qy_oh_tail_wait_ms(renderer: *mut c_void, rate: i32) -> i32;
     fn qy_oh_close(renderer: *mut c_void) -> i32;
 }
@@ -88,6 +89,9 @@ struct Callback {
     frame_bytes: usize,
     interrupt: AtomicI32,
     error: AtomicI32,
+    /// The output device went away. Feed nothing until the pause is applied,
+    /// so that music does not continue on the phone speaker.
+    device_lost: AtomicBool,
     last_media_frame: AtomicU64,
     packets: AtomicU64,
     queued: AtomicU64,
@@ -125,6 +129,7 @@ impl Backend for Output {
                 frame_bytes: usize::from(format.block_align()),
                 interrupt: AtomicI32::new(0),
                 error: AtomicI32::new(0),
+                device_lost: AtomicBool::new(false),
 
                 last_media_frame: AtomicU64::new(0),
                 packets: AtomicU64::new(0),
@@ -172,6 +177,7 @@ impl Backend for Output {
                             stream_effect,
                         });
                     }
+                    self.0.backlog.store(0, Relaxed);
                     negotiation.chosen = Some(negotiation.attempts.len() - 1);
                     return Ok(Pending {
                         renderer: Some(renderer),
@@ -296,6 +302,7 @@ impl Pending {
             self.retain_failed_callback();
         }
         self.shared.queued.store(0, Release);
+        self.shared.backlog.store(0, Relaxed);
         ctl.ended.store(true, Release);
         if let Some(producer) = &ctl.producer {
             producer.unpark();
@@ -313,6 +320,7 @@ impl Pending {
                 frame_bytes: 0,
                 interrupt: AtomicI32::new(0),
                 error: AtomicI32::new(0),
+                device_lost: AtomicBool::new(false),
 
                 last_media_frame: AtomicU64::new(0),
                 packets: AtomicU64::new(0),
@@ -322,9 +330,26 @@ impl Pending {
         Box::leak(old);
     }
 
+    /// Frames handed to OHAudio that have not been heard yet: system buffers,
+    /// device and Bluetooth latency. The UI clock subtracts them. Implausible
+    /// values (more than a second, e.g. right after a route change resets the
+    /// position) keep the previous estimate.
+    fn measure_backlog(&self, renderer: *mut c_void) {
+        let rate = self.format.sample_rate();
+        let presented = unsafe { qy_oh_presented(renderer, rate as i32) };
+        let written = self.callback.last_media_frame.load(Acquire);
+        if let Ok(presented) = u64::try_from(presented) {
+            let backlog = written.saturating_sub(presented);
+            if backlog <= u64::from(rate) {
+                self.shared.backlog.store(backlog, Relaxed);
+            }
+        }
+    }
+
     fn render(&mut self, ctl: &RenderControl, renderer: *mut c_void) -> RenderEnd {
         let mut playing = false;
         let mut drain = None;
+        let mut device_handled = false;
 
         loop {
             if ctl.stop.load(Acquire) {
@@ -339,6 +364,16 @@ impl Pending {
                 2 => self.shared.on_interrupt(false),
                 3 => self.shared.on_interrupt(true),
                 _ => {}
+            }
+            if self.callback.device_lost.load(Acquire) {
+                if ctl.pause.load(Acquire) {
+                    // The pause is in effect; a later resume plays on the new device.
+                    self.callback.device_lost.store(false, Release);
+                    device_handled = false;
+                } else if !device_handled {
+                    self.shared.on_device_lost();
+                    device_handled = true;
+                }
             }
             let want_play = !ctl.pause.load(Acquire) && !self.shared.focus_lost.load(Acquire);
             if want_play != playing {
@@ -358,6 +393,9 @@ impl Pending {
             self.shared
                 .queued
                 .store(self.callback.queued.load(Relaxed), Relaxed);
+            if playing {
+                self.measure_backlog(renderer);
+            }
             if playing
                 && ctl.eof.load(Acquire)
                 && ctl.valid_frames.load(Acquire) >= ctl.pushed_frames.load(Acquire)
@@ -406,6 +444,7 @@ pub(crate) extern "C" fn qy_oh_write(cookie: *const c_void, buffer: *mut u8, byt
     let ctl = &data.ctl;
     if ctl.stop.load(Acquire)
         || ctl.pause.load(Acquire)
+        || callback.device_lost.load(Acquire)
         || matches!(callback.interrupt.load(Acquire), 2 | 3)
     {
         return 0;
@@ -460,6 +499,18 @@ extern "C" fn qy_oh_error(cookie: *const c_void, error: i32) {
         .store(if error == 0 { -102 } else { error }, Release);
 }
 
+/// `OH_AudioStream_DeviceChangeReason::REASON_OLD_DEVICE_UNAVAILABLE`.
+const OLD_DEVICE_UNAVAILABLE: i32 = 2;
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn qy_oh_device_change(cookie: *const c_void, reason: i32) {
+    // OHAudio keeps this context alive through the last event callback.
+    let callback = unsafe { &*cookie.cast::<Callback>() };
+    if reason == OLD_DEVICE_UNAVAILABLE {
+        callback.device_lost.store(true, Release);
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -478,6 +529,7 @@ pub(crate) mod tests {
             frame_bytes: usize::from(format.block_align()),
             interrupt: AtomicI32::new(0),
             error: AtomicI32::new(0),
+            device_lost: AtomicBool::new(false),
 
             last_media_frame: AtomicU64::new(0),
             packets: AtomicU64::new(0),

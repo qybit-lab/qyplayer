@@ -15,6 +15,10 @@ struct Driver {
     rate: i32,
     position: i64,
     stale_clock: bool,
+    /// Frames the simulated system holds before they are heard.
+    lag: i64,
+    /// Pull audio at about the real rate instead of ten times faster.
+    realtime: bool,
     streams: Vec<(i32, Vec<u8>)>,
 }
 static DRIVER: std::sync::LazyLock<Mutex<Driver>> = std::sync::LazyLock::new(Mutex::default);
@@ -67,7 +71,8 @@ fn pump_until(limit_ms: u64, condition: impl Fn(&Snapshot) -> bool) -> Snapshot 
         {
             let mut d = DRIVER.lock().unwrap();
             if d.running {
-                let size = (d.rate as usize / 25) * d.stride;
+                let per_pull = if d.realtime { 250 } else { 25 };
+                let size = (d.rate as usize / per_pull) * d.stride;
                 let got = crate::output::qy_oh_write(
                     d.cookie as *const c_void,
                     bytes.as_mut_ptr(),
@@ -101,8 +106,12 @@ extern "C" fn signal() {
     NOTICE.notify_one();
 }
 
+static RESOLVED: Mutex<Vec<(u32, Option<String>)>> = Mutex::new(Vec::new());
+
 #[unsafe(export_name = "qy_resolve_fd")]
 extern "C" fn resolve(_generation: u32, track: u32) -> i32 {
+    let thread = std::thread::current().name().map(str::to_owned);
+    RESOLVED.lock().unwrap().push((track, thread));
     File::open(test_path(track)).map_or(-1, IntoRawFd::into_raw_fd)
 }
 
@@ -162,6 +171,15 @@ extern "C" fn close(_: *mut c_void) -> i32 {
 #[unsafe(export_name = "qy_oh_tail_wait_ms")]
 extern "C" fn tail_wait(_: *mut c_void, _: i32) -> i32 {
     400
+}
+#[unsafe(export_name = "qy_oh_presented")]
+extern "C" fn presented(_: *mut c_void, _: i32) -> i64 {
+    let d = DRIVER.lock().unwrap();
+    if d.stale_clock {
+        -1
+    } else {
+        (d.position - d.lag).max(0)
+    }
 }
 #[unsafe(export_name = "qy_oh_position")]
 extern "C" fn position(_: *mut c_void) -> i64 {
@@ -421,4 +439,76 @@ fn seeking_does_not_label_partial_flac_as_verified() {
     pump_until(1500, |s| s.integrity == 5 && s.position_ms >= 495.);
     let end = pump_until(1400, |s| s.running == 0);
     assert_eq!(end.integrity, 5);
+}
+
+#[test]
+fn unplugged_output_pauses_until_the_user_resumes() {
+    let _fixture = Fixture::start();
+    wav(0, 44100, 16);
+    qy_play(19, 1, 0);
+    pump_until(900, |s| s.playing > 0);
+    let cookie = DRIVER.lock().unwrap().cookie as *const c_void;
+    // A new device appearing does not pause; losing the current one does.
+    crate::output::qy_oh_device_change(cookie, 1);
+    crate::output::qy_oh_device_change(cookie, 2);
+    // Nothing more reaches the (now different) device after the event.
+    let at = DRIVER.lock().unwrap().position;
+    let paused = pump_until(600, |s| s.playing == 0);
+    assert_eq!(DRIVER.lock().unwrap().position, at);
+    assert_eq!(
+        (paused.play_intent, paused.focus_lost, paused.running),
+        (0, 0, 1)
+    );
+    std::thread::sleep(Duration::from_millis(80));
+    assert_eq!(DRIVER.lock().unwrap().position, at);
+    assert!(!DRIVER.lock().unwrap().running);
+    qy_command(1, 0);
+    pump_until(900, |_| DRIVER.lock().unwrap().position > at + 4410);
+}
+
+#[test]
+fn ui_clock_subtracts_audio_still_in_system_buffers() {
+    let _fixture = Fixture::start();
+    wav(0, 44100, 16);
+    {
+        let mut d = DRIVER.lock().unwrap();
+        d.lag = 11_025;
+        d.realtime = true;
+    }
+    qy_play(20, 1, 0);
+    let heard = pump_until(900, |s| s.playing > 0 && s.position_ms > 300.0);
+    let consumed = Player::global()
+        .shared
+        .lock()
+        .status
+        .unwrap()
+        .position_frames;
+    // Allow for status throttling between the two reads.
+    let behind = consumed as f64 / 44.1 - heard.position_ms;
+    assert!((200.0..=300.0).contains(&behind), "{behind} ms");
+    // Without a usable timestamp the last estimate stays.
+    DRIVER.lock().unwrap().stale_clock = true;
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(Player::global().shared.backlog.load(Relaxed), 11_025);
+}
+
+#[test]
+fn following_tracks_are_opened_ahead_by_the_prefetch_thread() {
+    let _fixture = Fixture::start();
+    for track in 0..3 {
+        wav(track, 44100, 16);
+    }
+    RESOLVED.lock().unwrap().clear();
+    qy_play(21, 3, 0);
+    pump_until(3000, |s| s.running == 0);
+    let resolved = std::mem::take(&mut *RESOLVED.lock().unwrap());
+    let tracks: Vec<_> = resolved.iter().map(|(t, _)| *t).collect();
+    // Each track is resolved once; the later ones ahead of time.
+    assert_eq!(tracks, [0, 1, 2]);
+    assert_ne!(resolved[0].1.as_deref(), Some("qy-prefetch"));
+    assert!(
+        resolved[1..]
+            .iter()
+            .all(|(_, t)| t.as_deref() == Some("qy-prefetch"))
+    );
 }

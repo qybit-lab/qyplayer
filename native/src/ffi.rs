@@ -64,7 +64,16 @@ struct Snapshot {
     duration_ms: f64,
     underruns: f64,
     queued: f64,
+    mp3_shortfall: f64,
+    mp3_trailing: f64,
 }
+
+// `QySnapshot` in module.cpp mirrors this layout field by field, and the
+// visual window is `QY_SPECTRUM_WINDOW` there. Both sides assert the same
+// numbers, so a field added on one side only fails to compile.
+const _: () = assert!(std::mem::size_of::<Snapshot>() == 168);
+const _: () = assert!(std::mem::offset_of!(Snapshot, file_bytes) == 112);
+const _: () = assert!(WINDOW == 512);
 
 #[unsafe(no_mangle)]
 extern "C" fn qy_play(generation: u32, count: u32, track: u32) {
@@ -132,7 +141,7 @@ extern "C" fn qy_snapshot(
             out.source_float = source.encoding().float_bits().is_some().into();
             out.lossy = source.is_lossy().into();
             let frames_to_ms = 1000.0 / f64::from(source.sample_rate());
-            out.position_ms = status.position_frames as f64 * frames_to_ms;
+            out.position_ms = heard_frames(&player.shared, status) as f64 * frames_to_ms;
             if let Ok(facts) = player.shared.decoding.facts.lock()
                 && let Some(file) = facts.get(&state.track)
             {
@@ -142,6 +151,8 @@ extern "C" fn qy_snapshot(
                 out.file_channels = file.channels;
                 out.file_bytes = file.bytes as f64;
                 out.duration_ms = file.frames as f64 * frames_to_ms;
+                out.mp3_shortfall = file.tail_shortfall as f64;
+                out.mp3_trailing = f64::from(u8::from(file.trailing_data));
             }
         }
         if let Some(output) = status.device {
@@ -163,6 +174,17 @@ extern "C" fn qy_snapshot(
     }
     copy_text(error, &state.error);
     copy_text(diagnostic, &state.diagnostic);
+}
+
+/// The playback position as heard: frames handed to OHAudio minus those still
+/// in system buffers. Progress, lyrics and the pulse all use this clock.
+fn heard_frames(shared: &crate::player::Shared, status: qy_player::Status) -> u64 {
+    if status.device.is_none() {
+        return status.position_frames;
+    }
+    status
+        .position_frames
+        .saturating_sub(shared.backlog.load(Relaxed))
 }
 
 fn copy_text(out: &mut [c_char; 768], text: &str) {
@@ -190,7 +212,7 @@ extern "C" fn qy_visual(out: &mut [f32; WINDOW]) -> u32 {
             player
                 .shared
                 .visual
-                .read(state.track, status.position_frames, out)
+                .read(state.track, heard_frames(&player.shared, status), out)
         }
         _ => 0,
     }

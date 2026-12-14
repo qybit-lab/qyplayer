@@ -12,12 +12,13 @@ crate-type = ["staticlib", "rlib"]
 ohos = []
 
 [dependencies]
-qy-core = { git = "https://github.com/qybit-lab/qybit.git", rev = "b3fe7cca4cb3cd5e8934005f90673eff79e8a7b4" }
-qy-codec-auto = { git = "https://github.com/qybit-lab/qybit.git", rev = "b3fe7cca4cb3cd5e8934005f90673eff79e8a7b4" }
-qy-pcm-format = { git = "https://github.com/qybit-lab/qybit.git", rev = "b3fe7cca4cb3cd5e8934005f90673eff79e8a7b4", features = ["ring"] }
-qy-player = { git = "https://github.com/qybit-lab/qybit.git", rev = "b3fe7cca4cb3cd5e8934005f90673eff79e8a7b4" }
-symphonia-core = { version = "=0.5.5", default-features = false }
-symphonia-bundle-mp3 = { version = "=0.5.5", default-features = false, features = ["mp3"] }
+qy-core = { git = "https://github.com/qybit-lab/qybit", rev = "a621d59ac64ba39397c6867f37690adf04a9c2b0" }
+qy-codec-auto = { git = "https://github.com/qybit-lab/qybit", rev = "a621d59ac64ba39397c6867f37690adf04a9c2b0" }
+qy-pcm-format = { git = "https://github.com/qybit-lab/qybit", rev = "a621d59ac64ba39397c6867f37690adf04a9c2b0", features = ["ring"] }
+qy-player = { git = "https://github.com/qybit-lab/qybit", rev = "a621d59ac64ba39397c6867f37690adf04a9c2b0" }
+# Same qybit commit as qy-codec-mp3's own dependency, so both use one qy-core.
+qy-codec-mp3 = { git = "https://github.com/qybit-lab/qybit-codecs-lite", rev = "a4b75cfeddff9fffb0a3797f7d210b0111db9c75" }
+md-5 = { version = "=0.10.6", default-features = false }
 
 [profile.release]
 panic = "abort"

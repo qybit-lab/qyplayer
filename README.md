@@ -12,11 +12,11 @@ HarmonyOS 7 本地音乐播放器。工程兼容和目标 API 均为 **26.0.1**�
 
 ## 播放路径
 
-ArkUI 和系统播控向 Rust 发送命令。Rust 使用固定版本的 QyBit Core 播放调度、自有 FLAC／WAV 解码器和 PCM 打包模块。MP3 在应用组装层通过纯 Rust Symphonia 解码，以有损 32 位浮点 PCM 标记。应用经系统文件授权打开曲目，由 Node-API 交接独立文件描述符。将来可以替换 `qy_player::TrackSource` 的读取器，继续复用播放和输出链路。上游固定在 [b3fe7cca](https://github.com/qybit-lab/qybit/tree/b3fe7cca4cb3cd5e8934005f90673eff79e8a7b4)。
+ArkUI 和系统播控向 Rust 发送命令。Rust 使用固定版本的 QyBit Core 播放调度、自有 FLAC／WAV 解码器和 PCM 打包模块。MP3 由 [qybit-codecs-lite](https://github.com/qybit-lab/qybit-codecs-lite) 的自有纯整数解码器 `qy-codec-mp3` 解码（对照选定 ISO 一致性向量验证），以有损 32 位浮点 PCM 输出：内部全为整数运算，只在最后转换一次，保留超过满幅的重建样本。末尾的 APE、Lyrics3、ID3v1 标签与填充按曲目结束处理；码流中途损坏报错，不跳帧掩盖。应用经系统文件授权打开曲目，由 Node-API 交接独立文件描述符。将来可以替换 `qy_player::TrackSource` 的读取器，继续复用播放和输出链路。上游固定在 qybit 0.2.0 的发版提交 [a621d59](https://github.com/qybit-lab/qybit/tree/a621d59ac64ba39397c6867f37690adf04a9c2b0)，tag 建立后改为 tag。
 
 OHAudio 正常时延通路按源采样率打开。24 位整数优先用 S24LE，也可精确装入 S32LE。应用拒绝会降低位深或改变采样率的请求。播放器提供系统音量通路，应用侧没有 EQ、数字增益或重采样。应用在建流时请求 EFFECT_NONE 并查询流音效模式，不改变手机全局设置。界面显示文件和解码规格、OHAudio 请求和读回、队列帧数及欠载。扬声器链路末端的参数显示为“未确认”。
 
-顺序播放到队尾停止，随机播放按轮打乱，单曲重复保留手动上下首。兼容格式相邻曲目沿用 QyBit 的复用路径。切模式从当前帧重开流，暂停时会等恢复再开。随机换轮和单曲重播也会重开流。进度和 LRC 时钟来自 Rust 交给 OHAudio 的有效帧，硬件发声时间还包含系统音频延迟。只有在 EOF 且写完队列后才使用 OHAudio 时间戳等待有效尾帧。时间戳异常时按路由延迟与回调帧数估算保守等待并记录回退次数。MP3 定位从曲首解码预滚，保证比特储备正确，远距离定位可能较慢。
+顺序播放到队尾停止，随机播放按轮打乱，单曲重复保留手动上下首。兼容格式相邻曲目沿用 QyBit 的复用路径。切模式从当前帧重开流，暂停时会等恢复再开。随机换轮和单曲重播也会重开流。进度、LRC 和律动的时钟是实际发声的位置：Rust 交给 OHAudio 的有效帧，减去按 OHAudio 时间戳推算的仍在系统缓冲中的帧（含蓝牙等路由延迟）。时间戳不可用时沿用上一次的估计。换曲边界仍按交付位置判断，所以曲名会比上一首的尾音早切换一个系统延迟。只有在 EOF 且写完队列后才使用 OHAudio 时间戳等待有效尾帧。时间戳异常时按路由延迟与回调帧数估算保守等待并记录回退次数。MP3 定位由解码器精确完成：只解析帧头到目标前若干帧，再解码这几帧重建比特储备与滤波器状态，输出与从头解码逐样本相同。
 
 FLAC 在解码线程对实际释放的交错整数 PCM 计算 MD5，并与 STREAMINFO 比对。仅完整解码且带校验值时报告一致性，缺失、跳转和不一致均有独立标识。A2DP 和 SCO 仅表示传输通路，无法从设备能力确定蓝牙实际编码。
 
@@ -81,4 +81,4 @@ SDK 提示并非所有设备都提供媒体元数据和音频路由查询能力�
 
 ## 许可
 
-QyBit 采用 [PolyForm Noncommercial 1.0.0](LICENSE)，分发时请保留 [NOTICE](NOTICE)。商业许可请联系[上游项目](https://github.com/qybit-lab/qybit#许可)的版权人。Symphonia 0.5.5 的代码和许可见 [Symphonia 源码](https://github.com/pdeljanov/Symphonia/tree/v0.5.5)及 [MPL-2.0](LICENSE-MPL-2.0)。
+QyBit 采用 [PolyForm Noncommercial 1.0.0](LICENSE)，分发时请保留 [NOTICE](NOTICE)。商业许可请联系[上游项目](https://github.com/qybit-lab/qybit#许可)的版权人。MP3 解码器来自 [qybit-codecs-lite](https://github.com/qybit-lab/qybit-codecs-lite)（MIT OR Apache-2.0）。

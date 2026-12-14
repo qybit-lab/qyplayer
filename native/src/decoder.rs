@@ -16,9 +16,8 @@ use std::{
 mod facts;
 use facts::Integrity;
 pub(crate) use facts::TrackFacts;
-use symphonia_core::{checksum::Md5, io::Monitor};
+use md5::{Digest, Md5};
 mod mp3;
-use mp3::Mp3;
 
 #[derive(Default, PartialEq)]
 enum Codec {
@@ -36,7 +35,7 @@ pub(crate) struct DecodedTracks {
 
 pub(crate) struct FormatsDecoder {
     builtin: AutoDecoder,
-    mp3: Mp3,
+    mp3: qy_codec_mp3::Mp3Decoder,
     codec: Codec,
     tag_offset: u64,
     tag_jump: Option<u64>,
@@ -57,7 +56,7 @@ impl FormatsDecoder {
         Ok((
             Self {
                 builtin,
-                mp3: Mp3::new()?,
+                mp3: mp3::new(window)?,
                 codec: Codec::Unknown,
                 tag_offset: 0,
                 tag_jump: None,
@@ -91,6 +90,16 @@ impl FormatsDecoder {
         match self.codec {
             Codec::Mp3 => &mut self.mp3,
             _ => &mut self.builtin,
+        }
+    }
+
+    fn record_mp3_repairs(&self) {
+        if let Some(tracks) = &self.tracks
+            && let Ok(mut all) = tracks.facts.lock()
+            && let Some(facts) = all.get_mut(&tracks.current.load(Relaxed))
+        {
+            facts.tail_shortfall = self.mp3.tail_shortfall();
+            facts.trailing_data = self.mp3.trailing_data();
         }
     }
 
@@ -130,7 +139,7 @@ impl FormatsDecoder {
                 for (sample, out) in chunk.iter().zip(scratch.chunks_exact_mut(width)) {
                     out.copy_from_slice(&sample.to_le_bytes()[..width]);
                 }
-                hash.process_buf_bytes(&scratch[..chunk.len() * width]);
+                hash.update(&scratch[..chunk.len() * width]);
             }
         }
         let Some(visual) = &self.visual else { return };
@@ -227,6 +236,9 @@ impl Decoder for FormatsDecoder {
             };
         }
         let progress = self.selected_mut().decode(input, eof)?;
+        if progress.status == Status::End && self.codec == Codec::Mp3 {
+            self.record_mp3_repairs();
+        }
         if progress.status == Status::End
             && let Some(digest) = self.digest.take()
             && let Some(tracks) = &self.tracks
@@ -235,7 +247,7 @@ impl Decoder for FormatsDecoder {
         {
             facts.integrity = if self.partial {
                 Integrity::Partial
-            } else if Some(digest.md5()) == facts.reference {
+            } else if Some(<[u8; 16]>::from(digest.finalize())) == facts.reference {
                 Integrity::Match
             } else {
                 Integrity::Mismatch
@@ -280,10 +292,16 @@ impl Decoder for FormatsDecoder {
 
 impl Resources for FormatsDecoder {
     fn capacity_rejection(&self) -> Option<CapabilityError> {
-        self.builtin.capacity_rejection()
+        match self.codec {
+            Codec::Mp3 => self.mp3.capacity_rejection(),
+            _ => self.builtin.capacity_rejection(),
+        }
     }
     fn demand(&self) -> Option<DecoderDemand> {
-        self.builtin.demand()
+        match self.codec {
+            Codec::Mp3 => self.mp3.demand(),
+            _ => self.builtin.demand(),
+        }
     }
     fn repair_count(&self) -> usize {
         self.builtin.repair_count()

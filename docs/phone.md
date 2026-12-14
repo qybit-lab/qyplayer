@@ -40,4 +40,4 @@
 
 建议先试一首 16 位 44.1 kHz 立体声 FLAC 和一首 MP3，再试高采样率曲目、拖动进度、切歌、锁屏和熄屏播放。声音走手机的 OHAudio 系统通路。系统拒绝原采样率或无法保留源位深时，应用会报告错误。硬件端实际输出参数仍需真机确认。
 
-QyBit 仅限非商业许可范围，见 LICENSE 和 NOTICE。MP3 解码依赖 [Symphonia 0.5.5 源码](https://github.com/pdeljanov/Symphonia/tree/v0.5.5)，见 LICENSE-MPL-2.0。
+QyBit 仅限非商业许可范围，见 LICENSE 和 NOTICE。MP3 解码器来自 [qybit-codecs-lite](https://github.com/qybit-lab/qybit-codecs-lite)（MIT OR Apache-2.0）。
