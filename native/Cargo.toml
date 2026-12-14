@@ -12,12 +12,12 @@ crate-type = ["staticlib", "rlib"]
 ohos = []
 
 [dependencies]
-qy-core = { git = "https://github.com/qybit-lab/qybit", rev = "a621d59ac64ba39397c6867f37690adf04a9c2b0" }
-qy-codec-auto = { git = "https://github.com/qybit-lab/qybit", rev = "a621d59ac64ba39397c6867f37690adf04a9c2b0" }
-qy-pcm-format = { git = "https://github.com/qybit-lab/qybit", rev = "a621d59ac64ba39397c6867f37690adf04a9c2b0", features = ["ring"] }
-qy-player = { git = "https://github.com/qybit-lab/qybit", rev = "a621d59ac64ba39397c6867f37690adf04a9c2b0" }
-# Same qybit commit as qy-codec-mp3's own dependency, so both use one qy-core.
-qy-codec-mp3 = { git = "https://github.com/qybit-lab/qybit-codecs-lite", rev = "a4b75cfeddff9fffb0a3797f7d210b0111db9c75" }
+qy-core = { git = "https://github.com/qybit-lab/qybit", tag = "v0.2.0" }
+qy-codec-auto = { git = "https://github.com/qybit-lab/qybit", tag = "v0.2.0" }
+qy-pcm-format = { git = "https://github.com/qybit-lab/qybit", tag = "v0.2.0", features = ["ring"] }
+qy-player = { git = "https://github.com/qybit-lab/qybit", tag = "v0.2.0" }
+# Same qybit tag as qy-codec-mp3 uses, so both resolve to one qy-core.
+qy-codec-mp3 = { git = "https://github.com/qybit-lab/qybit-codecs-lite", rev = "212a0a0e1741d7f63b065c1ed696a933f6579b77" }
 md-5 = { version = "=0.10.6", default-features = false }
 
 [profile.release]
