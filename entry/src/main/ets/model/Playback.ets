@@ -1,5 +1,6 @@
 import { Route } from './Route';
 import { common, wantAgent, WantAgent } from '@kit.AbilityKit';
+import { audio } from '@kit.AudioKit';
 import { avSession } from '@kit.AVSessionKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
@@ -422,7 +423,14 @@ class Playback {
     try {
       const file = await fs.open(files[0], fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
       try {
-        await fs.write(file.fd, text);
+        await fs.write(file.fd, text + '\n\n---- 系统音频服务快照（AudioDebuggingManager，格式随系统版本变化）----\n');
+        try {
+          // The audio service appends its own text: every renderer of this process
+          // (including the native OHAudio stream), its pipe, volume and device.
+          audio.getAudioManager().getDebuggingManager().printAppInfo(file.fd);
+        } catch (_) {
+          await fs.write(file.fd, '（本机系统未提供）\n');
+        }
       } finally {
         await fs.close(file);
       }
