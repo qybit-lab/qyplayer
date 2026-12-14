@@ -16,7 +16,7 @@ use std::{
 mod facts;
 use facts::Integrity;
 pub(crate) use facts::TrackFacts;
-use symphonia_core::{checksum::Md5, io::Monitor};
+use md5::{Digest, Md5};
 mod mp3;
 use mp3::Mp3;
 
@@ -140,7 +140,7 @@ impl FormatsDecoder {
                 for (sample, out) in chunk.iter().zip(scratch.chunks_exact_mut(width)) {
                     out.copy_from_slice(&sample.to_le_bytes()[..width]);
                 }
-                hash.process_buf_bytes(&scratch[..chunk.len() * width]);
+                hash.update(&scratch[..chunk.len() * width]);
             }
         }
         let Some(visual) = &self.visual else { return };
@@ -248,7 +248,7 @@ impl Decoder for FormatsDecoder {
         {
             facts.integrity = if self.partial {
                 Integrity::Partial
-            } else if Some(digest.md5()) == facts.reference {
+            } else if Some(<[u8; 16]>::from(digest.finalize())) == facts.reference {
                 Integrity::Match
             } else {
                 Integrity::Mismatch

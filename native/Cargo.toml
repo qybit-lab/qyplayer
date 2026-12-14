@@ -18,6 +18,7 @@ qy-pcm-format = { git = "https://github.com/qybit-lab/qybit.git", rev = "b3fe7cc
 qy-player = { git = "https://github.com/qybit-lab/qybit.git", rev = "b3fe7cca4cb3cd5e8934005f90673eff79e8a7b4" }
 symphonia-core = { version = "=0.5.5", default-features = false }
 symphonia-bundle-mp3 = { version = "=0.5.5", default-features = false, features = ["mp3"] }
+md-5 = { version = "=0.10.6", default-features = false }
 
 [profile.release]
 panic = "abort"

@@ -232,3 +232,39 @@ test('AVSession supports precisely the three player modes, controls and reports 
   assert.equal(integrityLabel(4),'PCM 与文件 MD5 不一致');
   assert.equal(integrityLabel(5),'已跳转，未校验整曲');
 });
+
+test('a failed background task request is retried, not recorded as running', async () => {
+  let now = 1000;
+  const calls = [];
+  let fail = true;
+  const backgroundTaskManager = {
+    BackgroundMode: {AUDIO_PLAYBACK: 2},
+    startBackgroundRunning: async () => { calls.push('start'); if (fail) { throw new Error('denied'); } },
+    stopBackgroundRunning: async () => { calls.push('stop'); }
+  };
+  const state = {generation: 1, track: 0, running: 1, playIntent: 1, focusLost: 0, streamId: 0};
+  const {playback} = load('Playback', {
+    backgroundTaskManager, Route: class { update() {} }, Date: {now: () => now},
+    native: {snapshot: () => state}, hilog: {error() {}, warn() {}}
+  }, '{playback}');
+  playback.context = {};
+  playback.launch = {};
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  playback.tick();
+  await settle();
+  assert.deepEqual(calls, ['start']);
+  assert.equal(playback.continuous, false);
+  playback.tick();
+  await settle();
+  assert.deepEqual(calls, ['start']);
+  now += 5000;
+  fail = false;
+  playback.tick();
+  await settle();
+  assert.deepEqual(calls, ['start', 'start']);
+  assert.equal(playback.continuous, true);
+  state.running = 0;
+  playback.tick();
+  await settle();
+  assert.deepEqual(calls, ['start', 'start', 'stop']);
+});

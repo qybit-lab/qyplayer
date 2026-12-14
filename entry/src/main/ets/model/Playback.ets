@@ -79,6 +79,7 @@ class Playback {
   private continuous: boolean = false;
   private taskBusy: boolean = false;
   private taskWanted: boolean = false;
+  private taskRetryAt: number = 0;
   private systemMessage: string = '';
 
   init(context: common.UIAbilityContext): void {
@@ -274,7 +275,7 @@ class Playback {
     }
     // Keep background playback alive through the drain and renderer handoff.
     this.taskWanted = state.running > 0 && (state.playIntent > 0 || state.focusLost > 0);
-    if (this.taskWanted !== this.continuous && !this.taskBusy) {
+    if (this.taskWanted !== this.continuous && !this.taskBusy && Date.now() >= this.taskRetryAt) {
       this.updateTask();
     }
     this.listener?.(state, this.details);
@@ -347,11 +348,12 @@ class Playback {
         await backgroundTaskManager.stopBackgroundRunning(context);
       }
       this.continuous = requested;
+      this.taskRetryAt = 0;
     } catch (_) {
       this.systemMessage = requested ? '后台播放任务启动失败' : '后台播放任务停止失败';
       hilog.error(DOMAIN, TAG, '%{public}s', this.systemMessage);
-      // The task is retried on the next playback state transition.
-      this.continuous = requested;
+      // Keep the recorded state, so that a later tick retries, at most every 5 s.
+      this.taskRetryAt = Date.now() + 5000;
     } finally {
       this.taskBusy = false;
     }

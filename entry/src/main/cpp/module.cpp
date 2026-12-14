@@ -5,6 +5,7 @@
 #include <array>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <fcntl.h>
 #include <memory>
@@ -19,6 +20,11 @@ struct QySnapshot {
     uint32_t fileRate, fileBits, fileChannels, readRate, readChannels, readSample, streamId, streamEffect;
     double fileBytes, positionMs, durationMs, underruns, queued, skippedBytes, badFrames;
 };
+
+// Mirrors `Snapshot` and `WINDOW` in native/src/ffi.rs, which asserts the same numbers.
+static_assert(sizeof(QySnapshot) == 168, "QySnapshot must match the Rust Snapshot layout");
+static_assert(offsetof(QySnapshot, fileBytes) == 112, "QySnapshot must match the Rust Snapshot layout");
+static_assert(QY_SPECTRUM_WINDOW == 512, "the visual window must match the Rust WINDOW");
 
 extern "C" {
 void qy_play(uint32_t generation, uint32_t count, uint32_t track);

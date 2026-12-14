@@ -68,6 +68,13 @@ struct Snapshot {
     bad_frames: f64,
 }
 
+// `QySnapshot` in module.cpp mirrors this layout field by field, and the
+// visual window is `QY_SPECTRUM_WINDOW` there. Both sides assert the same
+// numbers, so a field added on one side only fails to compile.
+const _: () = assert!(std::mem::size_of::<Snapshot>() == 168);
+const _: () = assert!(std::mem::offset_of!(Snapshot, file_bytes) == 112);
+const _: () = assert!(WINDOW == 512);
+
 #[unsafe(no_mangle)]
 extern "C" fn qy_play(generation: u32, count: u32, track: u32) {
     Player::global().play(generation, count, track);
