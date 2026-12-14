@@ -10,6 +10,11 @@ export struct Pulse {
   @Prop @Watch('sync') playing: boolean;
   @Prop @Watch('reset') identity: string;
   @Prop @Watch('draw') tint: string;
+  /** 'line' (default) or 'particles'. Both are driven by the same band levels. */
+  @Prop @Watch('reset') look: string = 'line';
+  /** Particles per second for the low, mid and high band emitters. */
+  @State private rates: number[] = [0, 0, 0];
+  @State private span: number = 0;
   private canvas: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
   private ready: boolean = false;
   private active: boolean = true;
@@ -147,6 +152,10 @@ export struct Pulse {
     if (!this.ready) {
       return;
     }
+    if (this.look === 'particles') {
+      this.emit();
+      return;
+    }
     const c = this.canvas;
     const w = c.width;
     const y = c.height / 2;
@@ -183,11 +192,81 @@ export struct Pulse {
     c.globalAlpha = 1;
   }
 
+  // Each band's level sets its emitter's rate; nothing is emitted in silence
+  // or while paused. Only changed rates are written back.
+  private emit(): void {
+    const v = this.points;
+    const power = Math.sqrt(Math.max(0, v[3]));
+    const scale = [26, 34, 42];
+    let changed = false;
+    const next = this.rates.slice();
+    for (let i = 0; i < 3; i++) {
+      const level = power < 0.02 ? 0 : Math.max(0, Math.min(1, v[i])) * Math.min(1, power * 1.6);
+      const rate = Math.round(level * scale[i]);
+      if (Math.abs(rate - next[i]) >= 2 || (rate === 0) !== (next[i] === 0)) {
+        next[i] = rate;
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.rates = next;
+    }
+  }
+
+  private emitters(): EmitterProperty[] {
+    const width = Math.max(1, this.span);
+    return [0, 1, 2].map((i: number): EmitterProperty => ({
+      index: i, emitRate: this.rates[i],
+      position: { x: width * 0.12, y: 58 }, size: { width: width * 0.76, height: 4 }
+    }));
+  }
+
   build() {
-    Canvas(this.canvas).width('100%').height(50).onReady(() => {
-      this.ready = true;
-      this.sync();
-      this.draw();
-    })
+    if (this.look === 'particles') {
+      Particle({ particles: [
+        {
+          emitter: {
+            particle: { type: ParticleType.POINT, config: { radius: 2.6 }, count: 90, lifetime: 1900, lifetimeRange: 300 },
+            emitRate: 0, shape: ParticleEmitterShape.RECTANGLE
+          },
+          color: { range: [this.tint, this.tint] },
+          opacity: { range: [0.55, 0.75], updater: { type: ParticleUpdater.CURVE,
+            config: [{ from: 0.75, to: 0, startMillis: 0, endMillis: 1900, curve: Curve.EaseIn }] } },
+          velocity: { speed: [12, 24], angle: [258, 282] }
+        },
+        {
+          emitter: {
+            particle: { type: ParticleType.POINT, config: { radius: 1.7 }, count: 110, lifetime: 1300, lifetimeRange: 200 },
+            emitRate: 0, shape: ParticleEmitterShape.RECTANGLE
+          },
+          color: { range: [this.tint, '#FFFFFF'] },
+          opacity: { range: [0.6, 0.85], updater: { type: ParticleUpdater.CURVE,
+            config: [{ from: 0.85, to: 0, startMillis: 0, endMillis: 1300, curve: Curve.EaseIn }] } },
+          velocity: { speed: [28, 46], angle: [250, 290] }
+        },
+        {
+          emitter: {
+            particle: { type: ParticleType.POINT, config: { radius: 1.0 }, count: 130, lifetime: 850, lifetimeRange: 150 },
+            emitRate: 0, shape: ParticleEmitterShape.RECTANGLE
+          },
+          color: { range: ['#FFFFFF', '#FFFFFF'] },
+          opacity: { range: [0.55, 0.8], updater: { type: ParticleUpdater.CURVE,
+            config: [{ from: 0.8, to: 0, startMillis: 0, endMillis: 850, curve: Curve.EaseIn }] } },
+          velocity: { speed: [52, 80], angle: [240, 300] }
+        }
+      ] }).width('100%').height(64).emitter(this.emitters())
+        .onAreaChange((_old: Area, area: Area) => { this.span = Number(area.width); })
+        .onAppear(() => {
+          this.ready = true;
+          this.sync();
+        })
+        .onDisAppear(() => { this.ready = false; })
+    } else {
+      Canvas(this.canvas).width('100%').height(50).onReady(() => {
+        this.ready = true;
+        this.sync();
+        this.draw();
+      })
+    }
   }
 }

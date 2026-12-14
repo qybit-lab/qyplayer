@@ -2,20 +2,6 @@
 use super::mp3;
 use std::{fs::File, os::unix::fs::FileExt};
 
-// A FLAC STREAMINFO digest describes the complete uncompressed source, not
-// the system mixer or DAC. No digest is stored in the UI or diagnostics.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-#[repr(u32)]
-pub(crate) enum Integrity {
-    #[default]
-    NotApplicable,
-    Missing,
-    Checking,
-    Match,
-    Mismatch,
-    Partial,
-}
-
 #[derive(Clone, Copy, Default)]
 pub(crate) struct TrackFacts {
     pub bytes: u64,
@@ -23,8 +9,6 @@ pub(crate) struct TrackFacts {
     pub rate: u32,
     pub bits: u32,
     pub channels: u32,
-    pub reference: Option<[u8; 16]>,
-    pub integrity: Integrity,
     /// MP3 only: samples the LAME end declares beyond the last decodable one.
     pub tail_shortfall: u64,
     /// MP3 only: the Xing frame count was complete and data followed it.
@@ -84,24 +68,10 @@ impl TrackFacts {
             let (rate, channels) = mp3::declared(data)?;
             (rate, 0, u32::from(channels))
         };
-        let reference = if flac && data.get(5..8)? == [0, 0, 34] {
-            data.get(26..42)
-                .and_then(|s| <[u8; 16]>::try_from(s).ok())
-                .filter(|md5| *md5 != [0; 16])
-        } else {
-            None
-        };
-        let integrity = match (flac, reference) {
-            (false, _) => Integrity::NotApplicable,
-            (true, None) => Integrity::Missing,
-            (true, Some(_)) => Integrity::Checking,
-        };
         Some(Self {
             rate,
             bits,
             channels,
-            reference,
-            integrity,
             ..Self::default()
         })
     }

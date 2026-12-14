@@ -104,7 +104,9 @@ impl TrackSource for Source {
         let generation = self.request.generation;
         let file = match self.prefetch.take((generation, index)) {
             Some(file) => file,
-            None => ffi::open_track(generation, index)?,
+            None => ffi::open_track(generation, index).inspect_err(|_| {
+                self.decoding.report(crate::decoder::Problem::Unreadable, 0);
+            })?,
         };
         if track + 1 < self.count() {
             let next = self.order.index(track + 1, self.request.track);
@@ -118,12 +120,37 @@ impl TrackSource for Source {
     }
 }
 
+/// Where the previous track ended when the stream went straight on to the next.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Tail {
+    pub track: u32,
+    pub end: u64,
+    pub source: Option<qy_pcm_format::SourceFormat>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Parked {
+    pub millis: u32,
+    pub rate: u32,
+}
+
+impl Parked {
+    fn frame(self) -> u64 {
+        u64::from(self.millis) * u64::from(self.rate) / 1000
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct State {
     pub generation: u32,
     pub track: u32,
     pub count: u32,
     pub status: Option<Status>,
+    /// The previous track while its tail is still in system buffers, see
+    /// `ffi::heard`.
+    pub tail: Option<Tail>,
+    /// A restored queue waiting for the user to resume, see `Player::restore`.
+    pub parked: Option<Parked>,
     pub error: String,
     pub running: bool,
     pub order: Order,
@@ -146,9 +173,14 @@ impl State {
 pub(crate) struct Shared {
     state: Mutex<State>,
     pub queued: AtomicU64,
+    /// Underflows the audio service reported, over all streams of this process.
+    pub system_underflows: AtomicU64,
     /// Frames handed to OHAudio but not yet heard, see `Pending::measure_backlog`.
     pub backlog: AtomicU64,
     pub estimated_drains: AtomicU64,
+    /// Least queued audio seen since the last play request, in ms plus one;
+    /// 0 before any measurement. See `Callback::queue_low`.
+    queue_low: AtomicU64,
     pub visual: Arc<Visual>,
     pub decoding: Arc<DecodedTracks>,
     pub focus_lost: AtomicBool,
@@ -156,6 +188,17 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
+    pub fn note_queue_low(&self, ms: u64) {
+        let _ = self.queue_low.fetch_update(Relaxed, Relaxed, |old| {
+            (old == 0 || ms + 1 < old).then_some(ms + 1)
+        });
+    }
+
+    /// Least queued audio in ms since the last play request, if measured.
+    pub fn queue_low_ms(&self) -> Option<u64> {
+        self.queue_low.load(Relaxed).checked_sub(1)
+    }
+
     pub fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|error| error.into_inner())
     }
@@ -210,27 +253,39 @@ impl Player {
     }
 
     pub fn play(&self, generation: u32, count: u32, track: u32) {
+        self.play_at(generation, count, track, None);
+    }
+
+    /// Put a queue back as it was when the app last ran: paused at `millis`
+    /// of a source at `rate` Hz. Nothing is opened until the user resumes.
+    pub fn restore(&self, generation: u32, count: u32, track: u32, millis: u32, rate: u32) {
+        self.play_at(generation, count, track, Some(Parked { millis, rate }));
+    }
+
+    fn play_at(&self, generation: u32, count: u32, track: u32, parked: Option<Parked>) {
         if track >= count {
             return;
         }
         self.shared.focus_lost.store(false, Release);
         self.shared.visual.clear();
+        self.shared.queue_low.store(0, Relaxed);
         let mut state = self.shared.lock();
         state.generation = generation;
         state.count = count;
         let mode = state.order.mode;
         state.order.reset(mode, count, track);
-        state.play_intent = true;
+        state.play_intent = parked.is_none();
         self.schedule(
             &mut state,
             Request {
                 generation,
                 count,
                 track,
-                frame: 0,
-                paused: false,
+                frame: parked.map_or(0, Parked::frame),
+                paused: parked.is_some(),
             },
         );
+        state.parked = parked;
     }
 
     pub fn skip(&self, delta: i32) {
@@ -310,6 +365,17 @@ impl Player {
 
     pub fn seek(&self, millis: u32) {
         let mut state = self.shared.lock();
+        if state.status.is_none()
+            && let Some(parked) = &mut state.parked
+        {
+            // Restored and not resumed yet: move the parked start.
+            parked.millis = millis;
+            let frame = parked.frame();
+            if let Some(request) = &mut state.pending {
+                request.frame = frame;
+            }
+            return;
+        }
         let Some(rate) = state.status.and_then(|s| s.source).map(|f| f.sample_rate()) else {
             return;
         };
@@ -335,6 +401,8 @@ impl Player {
         state.pending = None;
         state.running = false;
         state.status = None;
+        state.tail = None;
+        state.parked = None;
         self.shared.visual.clear();
         if let Some(commands) = &state.commands {
             let _ = commands.send(Command::Stop);
@@ -346,6 +414,11 @@ impl Player {
             let _ = commands.send(Command::Stop);
         }
         state.pending = Some(request);
+        state.tail = None;
+        // A mode change while still parked keeps the restored position.
+        if !(request.paused && request.track == state.track && request.frame > 0) {
+            state.parked = None;
+        }
         state.diagnostic.clear();
         if request.paused && state.track == request.track {
             if let Some(s) = &mut state.status {
@@ -456,7 +529,31 @@ fn run(shared: Arc<Shared>, rx: mpsc::Receiver<()>) {
                                     || old.skipped_tracks != status.skipped_tracks
                                     || old.user_seeks != status.user_seeks
                             });
+                            state.tail = match state.status {
+                                // Same stream, next track: the old tail is still queued.
+                                Some(old)
+                                    if old.track != status.track
+                                        && old.device.is_some()
+                                        && old.device == status.device
+                                        && old.user_seeks == status.user_seeks =>
+                                {
+                                    Some(Tail {
+                                        track: state.track,
+                                        end: old.position_frames,
+                                        source: old.source,
+                                    })
+                                }
+                                Some(old)
+                                    if old.track == status.track
+                                        && old.device == status.device
+                                        && old.user_seeks == status.user_seeks =>
+                                {
+                                    state.tail
+                                }
+                                _ => None,
+                            };
                             state.status = Some(*status);
+                            state.parked = None;
                             if status.track < request.count {
                                 state.track = order.index(status.track, request.track);
                             }
@@ -501,6 +598,7 @@ fn run(shared: Arc<Shared>, rx: mpsc::Receiver<()>) {
                 };
                 state.track = track;
                 state.status = None;
+                state.tail = None;
                 state.pending = Some(Request {
                     track,
                     frame: 0,

@@ -14,9 +14,7 @@ use std::{
 };
 
 mod facts;
-use facts::Integrity;
 pub(crate) use facts::TrackFacts;
-use md5::{Digest, Md5};
 mod mp3;
 
 #[derive(Default, PartialEq)]
@@ -27,10 +25,59 @@ enum Codec {
     Mp3,
 }
 
+/// Why a track could not be played, in terms a listener can act on. The UI
+/// turns each new notice into a short prompt (like foobar2000's playback
+/// error popup); technical details stay in the diagnostics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub(crate) enum Problem {
+    /// The authorized file could not be opened.
+    Unreadable = 1,
+    /// Not a supported format.
+    Unsupported = 2,
+    /// Invalid data inside the file.
+    Damaged = 3,
+    /// The file ends before its audio does.
+    Incomplete = 4,
+    /// Beyond what this player's buffers support.
+    TooLarge = 5,
+    /// The output refused the sample rate (`value`) at full precision.
+    DeviceRate = 6,
+    /// The output refused this channel count or sample type.
+    DeviceFormat = 7,
+    /// The output failed while playing.
+    OutputFailed = 8,
+}
+
+/// The newest problem; `seq` increases with each one.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Notice {
+    pub seq: u32,
+    pub track: u32,
+    pub kind: u32,
+    pub value: u32,
+}
+
 #[derive(Default)]
 pub(crate) struct DecodedTracks {
     pub current: AtomicU32,
     pub facts: Mutex<HashMap<u32, TrackFacts>>,
+    pub notice: Mutex<Notice>,
+}
+
+impl DecodedTracks {
+    /// Record a problem with the track that is being opened or decoded.
+    pub fn report(&self, problem: Problem, value: u32) {
+        let track = self.current.load(Relaxed);
+        if let Ok(mut notice) = self.notice.lock() {
+            *notice = Notice {
+                seq: notice.seq.wrapping_add(1),
+                track,
+                kind: problem as u32,
+                value,
+            };
+        }
+    }
 }
 
 pub(crate) struct FormatsDecoder {
@@ -42,8 +89,6 @@ pub(crate) struct FormatsDecoder {
     visual: Option<Arc<Visual>>,
     tracks: Option<Arc<DecodedTracks>>,
     published_duration: bool,
-    digest: Option<Md5>,
-    partial: bool,
     visual_pcm: Stereo,
     visual_fill: usize,
     frame: u64,
@@ -63,8 +108,6 @@ impl FormatsDecoder {
                 visual: None,
                 tracks: None,
                 published_duration: false,
-                digest: None,
-                partial: false,
                 visual_pcm: [[0; 2]; WINDOW],
                 visual_fill: 0,
                 frame: 0,
@@ -120,27 +163,7 @@ impl FormatsDecoder {
         {
             let facts = all.entry(track).or_default();
             facts.frames = self.declared_frames().unwrap_or(0);
-            if facts.reference.is_some() && self.codec == Codec::Builtin {
-                if self.partial || self.frame != 0 {
-                    facts.integrity = Integrity::Partial;
-                } else {
-                    self.digest = Some(Md5::default());
-                }
-            }
             self.published_duration = true;
-        }
-        // Hash only the exact prefix released by the producer. A short push
-        // leaves the suffix in decoder.pcm() for the next queue refill.
-        if let Some(hash) = &mut self.digest {
-            let width = usize::from(format.bits().div_ceil(8));
-            let words = frames * format.words_per_frame();
-            let mut scratch = [0u8; 1024];
-            for chunk in self.builtin.pcm()[..words].chunks(256) {
-                for (sample, out) in chunk.iter().zip(scratch.chunks_exact_mut(width)) {
-                    out.copy_from_slice(&sample.to_le_bytes()[..width]);
-                }
-                hash.update(&scratch[..chunk.len() * width]);
-            }
         }
         let Some(visual) = &self.visual else { return };
         let rate = format.sample_rate();
@@ -193,8 +216,6 @@ impl Decoder for FormatsDecoder {
         self.tag_offset = 0;
         self.tag_jump = None;
         self.published_duration = false;
-        self.digest = None;
-        self.partial = false;
         self.visual_fill = 0;
         self.frame = 0;
         self.next_window = 0;
@@ -235,23 +256,25 @@ impl Decoder for FormatsDecoder {
                 _ => Codec::Builtin,
             };
         }
-        let progress = self.selected_mut().decode(input, eof)?;
+        let progress = match self.selected_mut().decode(input, eof) {
+            Ok(progress) => progress,
+            Err(error) => {
+                if let Some(tracks) = &self.tracks {
+                    tracks.report(
+                        match error {
+                            DecodeError::Unsupported => Problem::Unsupported,
+                            DecodeError::Malformed => Problem::Damaged,
+                            DecodeError::Truncated => Problem::Incomplete,
+                            DecodeError::CapacityExceeded => Problem::TooLarge,
+                        },
+                        0,
+                    );
+                }
+                return Err(error);
+            }
+        };
         if progress.status == Status::End && self.codec == Codec::Mp3 {
             self.record_mp3_repairs();
-        }
-        if progress.status == Status::End
-            && let Some(digest) = self.digest.take()
-            && let Some(tracks) = &self.tracks
-            && let Ok(mut all) = tracks.facts.lock()
-            && let Some(facts) = all.get_mut(&tracks.current.load(Relaxed))
-        {
-            facts.integrity = if self.partial {
-                Integrity::Partial
-            } else if Some(<[u8; 16]>::from(digest.finalize())) == facts.reference {
-                Integrity::Match
-            } else {
-                Integrity::Mismatch
-            };
         }
         Ok(progress)
     }
@@ -268,7 +291,6 @@ impl Decoder for FormatsDecoder {
         self.selected_mut().release(frames);
     }
     fn seek(&mut self, frame: u64) -> Result<u64, SeekError> {
-        self.partial |= frame > 0;
         let offset = self.selected_mut().seek(frame)?;
         self.visual_fill = 0;
         self.frame = frame;

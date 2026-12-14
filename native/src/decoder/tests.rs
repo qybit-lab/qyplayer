@@ -95,15 +95,6 @@ fn app_decodes_wav_and_flac_bit_exact_including_high_resolution_and_tail() {
         let header = TrackFacts::parse(&compressed).unwrap();
         tracks.facts.lock().unwrap().insert(0, header);
         let (format, output) = decode(&mut decoder, &compressed, 127);
-        let result = tracks.facts.lock().unwrap()[&0].integrity;
-        assert_eq!(
-            result,
-            if codec == "flac" {
-                Integrity::Match
-            } else {
-                Integrity::NotApplicable
-            }
-        );
         assert_eq!(
             (header.rate, header.bits, header.channels),
             (rate, u32::from(bits), 2)
@@ -212,23 +203,25 @@ fn pulse_preserves_opposite_polarity_stereo() {
 }
 
 #[test]
-fn flac_digest_missing_or_invalid_never_gets_a_positive_badge() {
+fn a_damaged_flac_frame_is_reported_while_playing() {
+    // Each FLAC frame carries CRC-8 (header) and CRC-16 (frame); the decoder
+    // checks both, so damage is found as it is played, not only at the end.
     let (mut decoder, _) = FormatsDecoder::new().unwrap();
+    let source: Vec<i32> = (0..40_000_i32)
+        .map(|n| ((n * 37).rem_euclid(65536) - 32768) << 16)
+        .collect();
+    let mut encoded = encode(&source, 44_100, 16, "flac", "flac");
+    assert_eq!(try_decode(&mut decoder, &encoded), Ok(20_000));
+    let middle = encoded.len() / 2;
+    encoded[middle] ^= 0x10;
     let tracks = Arc::new(DecodedTracks::default());
+    tracks.current.store(7, Relaxed);
     decoder.attach(Arc::new(Visual::default()), tracks.clone());
-    let mut encoded = encode(&[0x12345600; 10006], 96000, 24, "flac", "flac");
-    encoded[26] ^= 1;
-    for expected in [Integrity::Mismatch, Integrity::Missing] {
-        tracks
-            .facts
-            .lock()
-            .unwrap()
-            .insert(0, TrackFacts::parse(&encoded).unwrap());
-        let (_, pcm) = decode(&mut decoder, &encoded, 513);
-        assert!(pcm.iter().all(|&n| n == 0x123456));
-        assert_eq!(tracks.facts.lock().unwrap()[&0].integrity, expected);
-        encoded[26..42].fill(0);
-    }
+    assert!(try_decode(&mut decoder, &encoded).is_err());
+    // It is reported as a damaged file for track 7, for the UI prompt.
+    let notice = *tracks.notice.lock().unwrap();
+    assert_eq!((notice.seq, notice.track), (1, 7));
+    assert_eq!(notice.kind, super::Problem::Damaged as u32);
 }
 
 fn sine_mp3(frames: usize) -> Vec<u8> {

@@ -1,5 +1,6 @@
 import { Route } from './Route';
 import { common, wantAgent, WantAgent } from '@kit.AbilityKit';
+import { audio } from '@kit.AudioKit';
 import { avSession } from '@kit.AVSessionKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
@@ -7,6 +8,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import * as native from 'libqy.so';
 import { NativeStatus } from 'libqy.so';
 import { Library, readDetails, Track, TrackDetails } from './Library';
+import { SavedPlace, store } from './Store';
 
 export enum Command {
   Pause = 0,
@@ -43,17 +45,36 @@ function systemMode(mode: number): avSession.LoopMode {
   return avSession.LoopMode.LOOP_MODE_SEQUENCE;
 }
 
-export function integrityLabel(result: number): string {
-  if (result === 1) { return '文件未提供 MD5'; }
-  if (result === 2) { return '整曲校验中'; }
-  if (result === 3) { return 'PCM 与文件 MD5 一致'; }
-  if (result === 4) { return 'PCM 与文件 MD5 不一致'; }
-  if (result === 5) { return '已跳转，未校验整曲'; }
-  return '—';
+const DOMAIN: number = 0x0230;
+const TAG: string = 'qyplayer';
+
+/** Why a track could not be played, in words a listener can act on. */
+export function problemText(kind: number, value: number): string {
+  switch (kind) {
+    case 1: return '无法读取文件，可能已被移动，或需要重新选择音乐目录';
+    case 2: return '不是支持的音频格式';
+    case 3: return '文件已损坏';
+    case 4: return '文件不完整';
+    case 5: return '超出本播放器支持的范围';
+    case 6: return '当前输出设备不支持 ' + value / 1000 + ' kHz，无法按原规格播放';
+    case 7: return '当前输出设备不支持这种声道或样本格式';
+    case 8: return '音频输出出错';
+    default: return '无法播放';
+  }
 }
 
-const DOMAIN: number = 0x0230;
-const TAG: string = 'QyBit';
+export function directLabel(direct: number): string {
+  if (direct === 2) { return '支持（系统可绕过混音）'; }
+  if (direct === 1) { return '不支持（经系统混音）'; }
+  return '未知';
+}
+
+/** Offload is used at the system's discretion, typically with the screen off. */
+export function offloadLabel(offload: number): string {
+  if (offload === 2) { return '支持（由系统决定何时使用，通常在熄屏时）'; }
+  if (offload === 1) { return '不支持'; }
+  return '未知';
+}
 
 export function streamEffectLabel(mode: number): string {
   if (mode === 1) { return '流音效已关闭'; }
@@ -81,9 +102,13 @@ class Playback {
   private taskWanted: boolean = false;
   private taskRetryAt: number = 0;
   private systemMessage: string = '';
+  private noticeSeen: number = 0;
+  private placeSavedAt: number = 0;
+  private placeKey: string = '';
 
   init(context: common.UIAbilityContext): void {
     this.context = context;
+    store.init(context);
     this.route.start();
     native.setResolver((generation: number, index: number): number => {
       const track = this.queues.get(generation)?.[index];
@@ -137,7 +162,7 @@ class Playback {
         requestCode: 0,
         actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
       });
-      session = await avSession.createAVSession(context, 'QyBit', 'audio');
+      session = await avSession.createAVSession(context, 'qyplayer', 'audio');
       session.on('play', () => this.command(Command.Resume));
       session.on('pause', () => this.command(Command.Pause));
       session.on('stop', () => this.command(Command.Stop));
@@ -185,6 +210,7 @@ class Playback {
     if (value) { this.route.update(native.snapshot().streamId, true); }
     if (!value) {
       this.command(Command.Visual, 0);
+      this.rememberPlace(native.snapshot(), true);
     }
     this.restartTimer();
   }
@@ -223,7 +249,54 @@ class Playback {
     this.tick();
   }
 
+  /**
+   * Put back the queue and position from the last run, paused. Nothing is
+   * opened until the user presses play.
+   */
+  restore(library: Library, track: Track, place: SavedPlace): void {
+    const index = library.tracks.indexOf(track);
+    if (index < 0 || native.snapshot().running > 0) {
+      return;
+    }
+    native.command(Command.SetMode, place.mode);
+    const generation = ++this.epoch;
+    this.queues.set(generation, library.tracks);
+    const known = place.rate > 0 && place.positionMs > 0;
+    native.restore(generation, library.tracks.length, index,
+      known ? Math.min(4294967295, Math.round(place.positionMs)) : 0, known ? place.rate : 1);
+    this.tick();
+  }
+
+  /** Save where playback is, at most every 5 s unless forced. */
+  private rememberPlace(state: NativeStatus, force: boolean): void {
+    const track = this.track(state);
+    if (track === undefined || (!force && Date.now() - this.placeSavedAt < 5000)) {
+      return;
+    }
+    const place = new SavedPlace();
+    place.uri = track.uri;
+    place.positionMs = Math.round(state.positionMs);
+    place.rate = state.sourceRate;
+    place.mode = state.mode;
+    const key = place.uri + '/' + Math.floor(place.positionMs / 1000) + '/' + place.mode;
+    this.placeSavedAt = Date.now();
+    if (key !== this.placeKey) {
+      this.placeKey = key;
+      store.savePlace(place);
+    }
+  }
+
   command(kind: Command, value: number = 0): void {
+    if (kind === Command.Pause || kind === Command.Stop) {
+      this.rememberPlace(native.snapshot(), true);
+    }
+    if (kind === Command.Resume && this.session === undefined && this.context !== undefined) {
+      // A restored queue starts without the system media session.
+      this.prepareSession().then(() => {
+        this.publishedKey = '';
+        this.tick();
+      }).catch(() => hilog.error(DOMAIN, TAG, 'AVSession initialization failed'));
+    }
     native.command(kind, Math.max(0, Math.min(4294967295, Math.round(value))));
     if (kind !== Command.Visual && this.context !== undefined) {
       this.tick();
@@ -240,6 +313,17 @@ class Playback {
     if (index >= 0 && index < list.tracks.length) {
       this.play(list, list.tracks[index]);
     }
+  }
+
+  /** The prompt for a problem the listener has not seen yet, once per notice. */
+  takeNotice(status: NativeStatus): string | undefined {
+    if (!status.noticeSeq || status.noticeSeq === this.noticeSeen) {
+      return undefined;
+    }
+    this.noticeSeen = status.noticeSeq;
+    const title = this.queues.get(status.generation)?.[status.noticeTrack]?.title;
+    const reason = problemText(status.noticeKind, status.noticeValue);
+    return title ? '无法播放《' + title + '》：' + reason : '无法播放：' + reason;
   }
 
   track(status: NativeStatus): Track | undefined {
@@ -272,6 +356,9 @@ class Playback {
         }
       }
       this.publish(key, state);
+      if (state.playIntent > 0) {
+        this.rememberPlace(state, false);
+      }
     }
     // Keep background playback alive through the drain and renderer handoff.
     this.taskWanted = state.running > 0 && (state.playIntent > 0 || state.focusLost > 0);
@@ -324,7 +411,9 @@ class Playback {
         artist: details.artist,
         album: details.album,
         duration: Math.round(state.durationMs || details.duration),
-        mediaImage: details.cover
+        mediaImage: details.cover,
+        // The LRC text lets the system media controls show lyrics where they support it.
+        lyric: details.lyricText || undefined
       };
       session.setAVMetadata(metadata).catch(() => hilog.warn(DOMAIN, TAG, 'AVSession metadata update failed'));
     }
@@ -362,28 +451,31 @@ class Playback {
   async exportDiagnostics(context: common.UIAbilityContext): Promise<boolean> {
     const state = native.snapshot();
     const options = new picker.DocumentSaveOptions();
-    options.newFileNames = ['QyBit-playback.txt'];
+    options.newFileNames = ['qyplayer-diagnostics.txt'];
     const files = await new picker.DocumentViewPicker(context).save(options);
     if (files.length === 0) {
       return false;
     }
     const text = [
-      'QyBit HarmonyOS 播放诊断',
+      'qyplayer 播放诊断',
       'Rust 状态 ' + (state.loaded > 0 ? '已加载' : '未初始化'),
       '播放模式 ' + modeName(state.mode) + ' · 序号 ' + (state.track + 1) + '/' + this.queue(state).length,
       '本次队列跳过 ' + state.skipped + ' · 本进程尾帧等待回退 ' + state.estimatedDrains,
-      '整曲解码校验 ' + integrityLabel(state.integrity),
       'MP3 结尾比声明短 ' + state.mp3Shortfall + ' 样本 · 尾部数据 ' + (state.mp3Trailing ? '有，未读取' : '无'),
       '文件头 ' + state.fileRate + ' Hz / ' + state.fileBits + ' bit',
       '解码 PCM ' + state.sourceRate + ' Hz / ' + state.sourceBits + ' bit',
       '流读回 ' + state.readRate + ' Hz / 格式码 ' + state.readSample + ' / ' + state.readChannels + ' 声道',
       '输出请求 OHAudio ' + state.outputRate + ' Hz / ' + state.outputBits + ' bit',
       '建流时 ' + streamEffectLabel(state.streamEffect),
+      '直通输出 ' + directLabel(state.direct) + ' · 低功耗通路 ' + offloadLabel(state.offload),
+      '系统空间音频 ' + (AppStorage.get<boolean>('qySpatial') ? '开启' : '未开启或未知'),
+      '最近的问题 ' + (state.noticeSeq ? '第 ' + (state.noticeTrack + 1) + ' 首 · ' + problemText(state.noticeKind, state.noticeValue) : '无'),
+      '错误详情 ' + (state.error || '无'),
       '播放设备类型 ' + (AppStorage.get<string>('qyRoute') || '未报告'),
       '最终硬件参数 未确认',
       '封面律动 ' + (AppStorage.get<string>('qyPulseReport') || '尚未采集'),
-      '队列帧数 ' + state.queued,
-      '软件欠载 ' + state.underruns,
+      '队列帧数 ' + state.queued + ' · 本次播放最低余量 ' + (state.queueLowMs >= 0 ? state.queueLowMs + ' ms' : '未测得'),
+      '软件欠载 ' + state.underruns + ' · 系统音频服务欠载 ' + state.systemUnderruns,
       '进程 RSS 峰值 KiB ' + native.peakRss(),
       '可视化偏好 ' + (AppStorage.get<boolean>('qyMotion') === false ? '静态' : '动态'),
       '系统减少动画 ' + (AppStorage.get<boolean>('qyReduceMotion') ? '开启' : '未开启'),
@@ -393,7 +485,14 @@ class Playback {
     try {
       const file = await fs.open(files[0], fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
       try {
-        await fs.write(file.fd, text);
+        await fs.write(file.fd, text + '\n\n---- 系统音频服务快照（AudioDebuggingManager，格式随系统版本变化）----\n');
+        try {
+          // The audio service appends its own text: every renderer of this process
+          // (including the native OHAudio stream), its pipe, volume and device.
+          audio.getAudioManager().getDebuggingManager().printAppInfo(file.fd);
+        } catch (_) {
+          await fs.write(file.fd, '（本机系统未提供）\n');
+        }
       } finally {
         await fs.close(file);
       }
@@ -404,6 +503,7 @@ class Playback {
   }
 
   destroy(): void {
+    this.rememberPlace(native.snapshot(), true);
     this.command(Command.Stop);
     this.command(Command.Visual, 0);
     this.taskWanted = false;

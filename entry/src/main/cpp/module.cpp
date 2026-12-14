@@ -14,23 +14,27 @@
 #include <unistd.h>
 
 struct QySnapshot {
-    uint32_t generation, track, loaded, running, playing, playIntent, focusLost, mode, estimatedDrains, skipped, integrity;
+    uint32_t generation, track, loaded, running, playing, playIntent, focusLost, mode, estimatedDrains, skipped;
     uint32_t sourceRate, sourceBits, sourceChannels, sourceFloat, lossy;
     uint32_t outputRate, outputBits, outputFloat;
     uint32_t fileRate, fileBits, fileChannels, readRate, readChannels, readSample, streamId, streamEffect;
-    double fileBytes, positionMs, durationMs, underruns, queued, mp3Shortfall, mp3Trailing;
+    uint32_t direct, noticeSeq, noticeTrack, noticeKind, noticeValue, offload;
+    double fileBytes, positionMs, durationMs, underruns, queued, mp3Shortfall, mp3Trailing, systemUnderruns,
+        queueLowMs;
 };
 
 // Mirrors `Snapshot` and `WINDOW` in native/src/ffi.rs, which asserts the same numbers.
-static_assert(sizeof(QySnapshot) == 168, "QySnapshot must match the Rust Snapshot layout");
-static_assert(offsetof(QySnapshot, fileBytes) == 112, "QySnapshot must match the Rust Snapshot layout");
+static_assert(sizeof(QySnapshot) == 200, "QySnapshot must match the Rust Snapshot layout");
+static_assert(offsetof(QySnapshot, fileBytes) == 128, "QySnapshot must match the Rust Snapshot layout");
 static_assert(QY_SPECTRUM_WINDOW == 512, "the visual window must match the Rust WINDOW");
 
 extern "C" {
 void qy_play(uint32_t generation, uint32_t count, uint32_t track);
+void qy_restore(uint32_t generation, uint32_t count, uint32_t track, uint32_t millis, uint32_t rate);
 void qy_command(uint32_t kind, uint32_t value);
 void qy_snapshot(QySnapshot *out, char *error, char *diagnostic);
 uint32_t qy_visual(float *pcm);
+void qy_analyze(const float *samples, uint32_t rate, double *out);
 }
 
 namespace {
@@ -177,6 +181,13 @@ napi_value Play(napi_env env, napi_callback_info info)
     return Undefined(env);
 }
 
+napi_value Restore(napi_env env, napi_callback_info info)
+{
+    std::array<uint32_t, 5> args;
+    if (ReadArgs(env, info, args)) { qy_restore(args[0], args[1], args[2], args[3], args[4]); }
+    return Undefined(env);
+}
+
 napi_value Command(napi_env env, napi_callback_info info)
 {
     std::array<uint32_t, 2> args;
@@ -215,7 +226,6 @@ napi_value Snapshot(napi_env env, napi_callback_info)
     SetNumber(env, out, "mode", snap.mode);
     SetNumber(env, out, "estimatedDrains", snap.estimatedDrains);
     SetNumber(env, out, "skipped", snap.skipped);
-    SetNumber(env, out, "integrity", snap.integrity);
     SetNumber(env, out, "sourceRate", snap.sourceRate);
     SetNumber(env, out, "sourceBits", snap.sourceBits);
     SetNumber(env, out, "sourceChannels", snap.sourceChannels);
@@ -232,6 +242,11 @@ napi_value Snapshot(napi_env env, napi_callback_info)
     SetNumber(env, out, "readSample", snap.readSample);
     SetNumber(env, out, "streamId", snap.streamId);
     SetNumber(env, out, "streamEffect", snap.streamEffect);
+    SetNumber(env, out, "direct", snap.direct);
+    SetNumber(env, out, "noticeSeq", snap.noticeSeq);
+    SetNumber(env, out, "noticeTrack", snap.noticeTrack);
+    SetNumber(env, out, "noticeKind", snap.noticeKind);
+    SetNumber(env, out, "noticeValue", snap.noticeValue);
     SetNumber(env, out, "fileBytes", snap.fileBytes);
     SetNumber(env, out, "positionMs", snap.positionMs);
     SetNumber(env, out, "durationMs", snap.durationMs);
@@ -239,6 +254,9 @@ napi_value Snapshot(napi_env env, napi_callback_info)
     SetNumber(env, out, "queued", snap.queued);
     SetNumber(env, out, "mp3Shortfall", snap.mp3Shortfall);
     SetNumber(env, out, "mp3Trailing", snap.mp3Trailing);
+    SetNumber(env, out, "systemUnderruns", snap.systemUnderruns);
+    SetNumber(env, out, "offload", snap.offload);
+    SetNumber(env, out, "queueLowMs", snap.queueLowMs);
     SetText(env, out, "error", error);
     SetText(env, out, "diagnostic", diagnostic);
     return out;
@@ -277,7 +295,8 @@ napi_value Analyze(napi_env env, napi_callback_info info)
         napi_throw_type_error(env, nullptr, "FFT requires a 512-sample Float32Array and sample rate");
         return nullptr;
     }
-    const auto bands = AnalyzeSpectrum(static_cast<const float *>(data), rate);
+    std::array<double, 4> bands {};
+    qy_analyze(static_cast<const float *>(data), rate, bands.data());
     if (napi_create_array_with_length(env, bands.size(), &out) != napi_ok) { return Undefined(env); }
     for (uint32_t i = 0; i < bands.size(); i++) {
         napi_value value;
@@ -302,6 +321,7 @@ napi_value Init(napi_env env, napi_value exports)
         {"clearResolver", nullptr, ClearResolver, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"leaseFd", nullptr, LeaseFd, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"play", nullptr, Play, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"restore", nullptr, Restore, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"command", nullptr, Command, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"snapshot", nullptr, Snapshot, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"visual", nullptr, Visual, nullptr, nullptr, nullptr, napi_default, nullptr},

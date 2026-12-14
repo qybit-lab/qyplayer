@@ -46,6 +46,7 @@ export function pcmBadge(sample: number): string {
 
 export class Route {
   private manager?: audio.AudioStreamManager;
+  private spatial?: audio.AudioSpatializationManager;
   private current: number = 0;
   private serial: number = 0;
   private retry: number = -1;
@@ -85,6 +86,25 @@ export class Route {
 
   start(): void {
     try {
+      // Since API 26.0.0 device types added in API 20 or later are reported
+      // anonymized (NearLink appears as a Bluetooth type such as SCO) unless
+      // the app declares that it recognizes them.
+      audio.getAudioManager().getRoutingManager().declareDeviceTypesCompatibility([
+        audio.DeviceType.NEARLINK, audio.DeviceType.HEARING_AID
+      ]);
+    } catch (_) {
+      // Without the declaration the route label may be a legacy type.
+    }
+    // System spatial audio changes the sound; tell the listener when it is on.
+    try {
+      this.spatial = audio.getAudioManager().getSpatializationManager();
+      AppStorage.setOrCreate('qySpatial', this.spatial.isSpatializationEnabledForCurrentDevice());
+      this.spatial.on('spatializationEnabledChangeForCurrentDevice', this.spatialChanged);
+    } catch (_) {
+      this.spatial = undefined;
+      AppStorage.setOrCreate('qySpatial', false);
+    }
+    try {
       this.manager = audio.getAudioManager().getStreamManager();
       this.manager.on('audioRendererChange', this.changed);
     } catch (_) {
@@ -115,7 +135,15 @@ export class Route {
     this.query(++this.serial, 0);
   }
 
+  private spatialChanged = (enabled: boolean): void => {
+    AppStorage.setOrCreate('qySpatial', enabled);
+  };
+
   stop(): void {
+    try {
+      this.spatial?.off('spatializationEnabledChangeForCurrentDevice', this.spatialChanged);
+    } catch (_) {}
+    this.spatial = undefined;
     this.update(0, true);
     try {
       this.manager?.off('audioRendererChange', this.changed);

@@ -1,30 +1,32 @@
-# QyBit HarmonyOS
+# qyplayer
 
-HarmonyOS 7 本地音乐播放器。工程兼容和目标 API 均为 **26.0.1**，用同版本的 DevEco SDK 编译。安装包只面向 **arm64-v8a 手机**。
+HarmonyOS 7 本地音乐播放器，播放内核为 [QyBit](https://github.com/qybit-lab/qybit)。工程兼容和目标 API 均为 **26.0.1**，用同版本的 DevEco SDK 编译。安装包只面向 **arm64-v8a 手机**。
 
 ## 功能
 
 - 选取本地目录或多首歌曲，按文件夹浏览 FLAC、WAV 和 MP3。
 - 顺序、随机、单曲重复三种播放模式，支持后台播放、锁屏控制和进度拖动。
-- 同目录 UTF-8 同名歌词，支持点击跳转和整曲时间校准。
-- 封面取色、PCM 波形和 FAST Kit 频段分析，可切换静态显示。
-- 查看音频链路和 FLAC 解码校验，导出不含曲名与路径的播放诊断。
+- 同目录 UTF-8 同名歌词：轻点封面进入、轻点歌词返回封面，长按一句跳转，可整曲时间校准；歌词同时交给系统播控，锁屏与控制中心支持时可显示。
+- 封面取色、PCM 波形和频段分析（Rust 实现），可切换静态显示。
+- 曲名下一行显示规格（格式、位深、采样率，以及“直通”“空间音频”标记）；轻点查看文件 → 解码 → 输出 → 设备四级链路。
+- 无法播放时像 foobar2000 一样弹出提示，写明哪一首、什么原因（文件损坏、格式不支持、设备不支持该采样率等），并继续播下一首；技术细节只进诊断。
+- 设置里可导出不含曲名与路径的播放诊断，用于报告问题。
 
 ## 播放路径
 
-ArkUI 和系统播控向 Rust 发送命令。Rust 使用固定版本的 QyBit Core 播放调度、自有 FLAC／WAV 解码器和 PCM 打包模块。MP3 由 [qybit-codecs-lite](https://github.com/qybit-lab/qybit-codecs-lite) 的自有纯整数解码器 `qy-codec-mp3` 解码（对照选定 ISO 一致性向量验证），以有损 32 位浮点 PCM 输出：内部全为整数运算，只在最后转换一次，保留超过满幅的重建样本。末尾的 APE、Lyrics3、ID3v1 标签与填充按曲目结束处理；码流中途损坏报错，不跳帧掩盖。应用经系统文件授权打开曲目，由 Node-API 交接独立文件描述符。将来可以替换 `qy_player::TrackSource` 的读取器，继续复用播放和输出链路。上游固定在 qybit 0.2.0 的发版提交 [a621d59](https://github.com/qybit-lab/qybit/tree/a621d59ac64ba39397c6867f37690adf04a9c2b0)，tag 建立后改为 tag。
+ArkUI 和系统播控向 Rust 发送命令。Rust 使用固定版本的 QyBit Core 播放调度、自有 FLAC／WAV 解码器和 PCM 打包模块。MP3 由 [qybit-codecs-lite](https://github.com/qybit-lab/qybit-codecs-lite) 的自有纯整数解码器 `qy-codec-mp3` 解码（对照选定 ISO 一致性向量验证），以有损 32 位浮点 PCM 输出：内部全为整数运算，只在最后转换一次，保留超过满幅的重建样本。末尾的 APE、Lyrics3、ID3v1 标签与填充按曲目结束处理；码流中途损坏报错，不跳帧掩盖。应用经系统文件授权打开曲目，由 Node-API 交接独立文件描述符。将来可以替换 `qy_player::TrackSource` 的读取器，继续复用播放和输出链路。上游固定在 qybit 的 tag [v0.2.0](https://github.com/qybit-lab/qybit/tree/v0.2.0)，MP3 解码器固定在 qybit-codecs-lite 的 tag [v0.2.0](https://github.com/qybit-lab/qybit-codecs-lite/tree/v0.2.0)。
 
 OHAudio 正常时延通路按源采样率打开。24 位整数优先用 S24LE，也可精确装入 S32LE。应用拒绝会降低位深或改变采样率的请求。播放器提供系统音量通路，应用侧没有 EQ、数字增益或重采样。应用在建流时请求 EFFECT_NONE 并查询流音效模式，不改变手机全局设置。界面显示文件和解码规格、OHAudio 请求和读回、队列帧数及欠载。扬声器链路末端的参数显示为“未确认”。
 
 顺序播放到队尾停止，随机播放按轮打乱，单曲重复保留手动上下首。兼容格式相邻曲目沿用 QyBit 的复用路径。切模式从当前帧重开流，暂停时会等恢复再开。随机换轮和单曲重播也会重开流。进度、LRC 和律动的时钟是实际发声的位置：Rust 交给 OHAudio 的有效帧，减去按 OHAudio 时间戳推算的仍在系统缓冲中的帧（含蓝牙等路由延迟）。时间戳不可用时沿用上一次的估计。换曲边界仍按交付位置判断，所以曲名会比上一首的尾音早切换一个系统延迟。只有在 EOF 且写完队列后才使用 OHAudio 时间戳等待有效尾帧。时间戳异常时按路由延迟与回调帧数估算保守等待并记录回退次数。MP3 定位由解码器精确完成：只解析帧头到目标前若干帧，再解码这几帧重建比特储备与滤波器状态，输出与从头解码逐样本相同。
 
-FLAC 在解码线程对实际释放的交错整数 PCM 计算 MD5，并与 STREAMINFO 比对。仅完整解码且带校验值时报告一致性，缺失、跳转和不一致均有独立标识。A2DP 和 SCO 仅表示传输通路，无法从设备能力确定蓝牙实际编码。
+FLAC 的完整性由解码器逐帧检查：每帧的帧头 CRC-8 与整帧 CRC-16 不符即报错，损坏在播放到时就会发现。不再计算整曲 MD5：其结果要到整首解码完才有，几乎总显示为“校验中”，额外能发现的只有逐帧校验都通过、整体却不符的极少数情况。A2DP 和 SCO 仅表示传输通路，无法从设备能力确定蓝牙实际编码。API 26 起星闪、助听器等新设备类型默认被报为旧类型（星闪常显示为 SCO），应用启动时声明兼容这些类型以取得真实类型。
 
-歌词可按当前播放进度点按校准，偏移仅在本次选入的曲目上生效，不写入文件。原音律动按播放帧位置选择 PCM 快照，直接绘制波形并由 TaskPool 上的 FAST Kit 补充频段信息。OHAudio 流 ID 与 AudioKit 设备描述符匹配后显示系统输出设备类型。动态效果停在播放页外或后台，支持静态模式，并通过 Accessibility Kit 读取系统减少动画选项。AVSession 的系统播控只配置应用支持的按钮和循环模式。音频焦点中断经 OHAudio 回传，播放状态由 Rust 更新。
+歌词可按当前播放进度点按校准，偏移仅在本次选入的曲目上生效，不写入文件。原音律动按播放帧位置选择 PCM 快照，直接绘制波形，并在 TaskPool 上由 Rust 计算频段。分析不依赖系统 DSP 库：缺少可选能力的机型上律动可以降级，播放不受影响。OHAudio 流 ID 与 AudioKit 设备描述符匹配后显示系统输出设备类型。动态效果停在播放页外或后台，支持静态模式，并通过 Accessibility Kit 读取系统减少动画选项。AVSession 的系统播控只配置应用支持的按钮和循环模式。音频焦点中断经 OHAudio 回传，播放状态由 Rust 更新。
 
 ## 构建和手机安装
 
-**只想试装**　使用带预编译库的 DevEco ZIP，按照[真机试装说明](docs/phone.md)在电脑上自动签名并运行。未签名 HAP 无法直接安装到普通零售手机。应用包名为 `lab.qybit.player`，版本为 `0.2.2`。详见[需求与验收对照](docs/acceptance.md)。
+**只想试装**　使用带预编译库的 DevEco ZIP，按照[真机试装说明](docs/phone.md)在电脑上自动签名并运行。未签名 HAP 无法直接安装到普通零售手机。应用包名为 `lab.qybit.player`，版本为 `0.4.0`。详见[需求与验收对照](docs/acceptance.md)。
 
 ### 从源码构建
 
@@ -35,7 +37,7 @@ FLAC 在解码线程对实际释放的交错整数 PCM 计算 MD5，并与 STREA
    rustup target add aarch64-unknown-linux-ohos
    ```
 
-3. 在 DevEco Studio 同步工程和配置设备签名，连接手机运行 `entry`。CMake 会调用 Cargo 编译 Rust，再与 OHAudio、FAST Kit 和 Node-API 链接成 `libqy.so`。首次构建需要取 Cargo 依赖，播放时只读本地文件。
+3. 在 DevEco Studio 同步工程和配置设备签名，连接手机运行 `entry`。CMake 会调用 Cargo 编译 Rust，再与 OHAudio 和 Node-API 链接成 `libqy.so`（不链接 FAST Kit 等可选库）。首次构建需要取 Cargo 依赖，播放时只读本地文件。
 
 使用“选择目录”扫描用户授权的目录。系统文件选择器和子文件访问由设备文件管理能力决定。若该手机无法授权目录，“选择文件”可以播放选中的 FLAC、WAV、MP3，并匹配一起选中的同名 LRC。
 

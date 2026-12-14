@@ -19,6 +19,12 @@ struct Driver {
     lag: i64,
     /// Pull audio at about the real rate instead of ten times faster.
     realtime: bool,
+    /// What the simulated audio service reports as its own underflows.
+    system_underflows: i64,
+    /// Only this OHAudio sample format reports direct playback (0: all).
+    direct_only: i32,
+    /// What the route reports as its latency.
+    latency_ms: i32,
     streams: Vec<(i32, Vec<u8>)>,
 }
 static DRIVER: std::sync::LazyLock<Mutex<Driver>> = std::sync::LazyLock::new(Mutex::default);
@@ -181,6 +187,23 @@ extern "C" fn presented(_: *mut c_void, _: i32) -> i64 {
         (d.position - d.lag).max(0)
     }
 }
+#[unsafe(export_name = "qy_oh_underflows")]
+extern "C" fn underflows(_: *mut c_void) -> i64 {
+    DRIVER.lock().unwrap().system_underflows
+}
+#[unsafe(export_name = "qy_oh_direct_supported")]
+extern "C" fn direct_supported(_: i32, _: i32, sample: i32) -> i32 {
+    let only = DRIVER.lock().unwrap().direct_only;
+    i32::from(only == 0 || only == sample)
+}
+#[unsafe(export_name = "qy_oh_offload_supported")]
+extern "C" fn offload_supported(_: i32, _: i32, _: i32) -> i32 {
+    1
+}
+#[unsafe(export_name = "qy_oh_latency_ms")]
+extern "C" fn latency(_: *mut c_void) -> i32 {
+    DRIVER.lock().unwrap().latency_ms
+}
 #[unsafe(export_name = "qy_oh_position")]
 extern "C" fn position(_: *mut c_void) -> i64 {
     let d = DRIVER.lock().unwrap();
@@ -192,8 +215,12 @@ fn test_path(track: u32) -> std::path::PathBuf {
 }
 
 fn wav(track: u32, rate: u32, bits: u16) {
+    wav_seconds(track, rate, bits, 1);
+}
+
+fn wav_seconds(track: u32, rate: u32, bits: u16, seconds: u32) {
     let stride = 2 * bits / 8;
-    let bytes = rate * u32::from(stride);
+    let bytes = seconds * rate * u32::from(stride);
     let mut file = b"RIFF".to_vec();
     file.extend((bytes + 36).to_le_bytes());
     file.extend(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
@@ -234,6 +261,7 @@ fn expect_event(track: u32, rate: u32, bits: u32) {
     assert_eq!(current.read_channels, 2);
     assert_eq!(current.stream_id, rate + 10);
     assert_eq!(current.stream_effect, 1);
+    assert_eq!(current.direct, 2);
     snapshots.clear();
 }
 
@@ -281,8 +309,12 @@ fn missing_next_file_does_not_block_the_following_song() {
     wav(0, 44_100, 16);
     wav(2, 44_100, 16);
     qy_play(8, 3, 0);
+    let before = snapshot().notice_seq;
     let valid = pump_until(1500, |s| s.track == 2 && s.playing > 0);
     assert_eq!(valid.skipped, 1);
+    // The listener is told which track was skipped and why.
+    assert_ne!(valid.notice_seq, before);
+    assert_eq!((valid.notice_track, valid.notice_kind), (1, 1));
 }
 
 #[test]
@@ -368,17 +400,13 @@ fn flac_mp3_flac_auto_advance_reopens_for_encoding_and_rate() {
     }
     qy_play(12, 3, 0);
     pump_until(1800, |s| {
-        s.playing > 0 && s.track == 0 && s.output_bits == 16 && s.integrity == 3
+        s.playing > 0 && s.track == 0 && s.output_bits == 16
     });
     pump_until(1800, |s| {
         s.playing > 0 && s.track == 1 && s.lossy == 1 && s.output_float == 1
     });
     pump_until(1800, |s| {
-        s.playing > 0
-            && s.track == 2
-            && s.source_rate == 96000
-            && s.read_rate == 96000
-            && s.integrity == 3
+        s.playing > 0 && s.track == 2 && s.source_rate == 96000 && s.read_rate == 96000
     });
     let end = pump_until(1800, |s| s.running == 0);
     assert_eq!((end.skipped, end.underruns), (0, 0.0));
@@ -417,7 +445,7 @@ fn switching_mode_while_paused_preserves_the_selected_song_and_its_position() {
 }
 
 #[test]
-fn seeking_does_not_label_partial_flac_as_verified() {
+fn seeking_inside_flac_continues_from_the_target() {
     let _fixture = Fixture::start();
     wav(0, 44100, 16);
     let input = test_path(0);
@@ -434,11 +462,11 @@ fn seeking_does_not_label_partial_flac_as_verified() {
     );
     std::fs::rename(target, input).unwrap();
     qy_play(18, 1, 0);
-    pump_until(1500, |s| s.integrity == 3 && s.playing > 0);
+    pump_until(1500, |s| s.playing > 0);
     qy_command(4, 500);
-    pump_until(1500, |s| s.integrity == 5 && s.position_ms >= 495.);
+    pump_until(1500, |s| s.playing > 0 && s.position_ms >= 495.);
     let end = pump_until(1400, |s| s.running == 0);
-    assert_eq!(end.integrity, 5);
+    assert_eq!((end.skipped, end.underruns), (0, 0.0));
 }
 
 #[test]
@@ -511,4 +539,109 @@ fn following_tracks_are_opened_ahead_by_the_prefetch_thread() {
             .iter()
             .all(|(_, t)| t.as_deref() == Some("qy-prefetch"))
     );
+}
+
+#[test]
+fn system_underflows_reach_the_snapshot() {
+    let _fixture = Fixture::start();
+    wav(0, 44100, 16);
+    {
+        let mut d = DRIVER.lock().unwrap();
+        d.realtime = true;
+        d.system_underflows = 4;
+    }
+    let base = snapshot().system_underruns;
+    qy_play(22, 1, 0);
+    // The count is polled about twice a second.
+    pump_until(1500, |s| s.playing > 0 && s.system_underruns >= base + 4.0);
+}
+
+#[test]
+fn title_follows_the_audio_still_in_system_buffers() {
+    let _fixture = Fixture::start();
+    wav(0, 44100, 16);
+    wav(1, 44100, 16);
+    {
+        let mut d = DRIVER.lock().unwrap();
+        d.lag = 11_025;
+        d.realtime = true;
+    }
+    qy_play(23, 2, 0);
+    pump_until(3000, |_| Player::global().shared.lock().track == 1);
+    // The stream went on, but the last quarter second of track 0 is still queued.
+    let tail = snapshot();
+    assert_eq!(tail.track, 0);
+    assert_eq!(tail.source_rate, 44100);
+    assert!(
+        (700.0..=1000.0).contains(&tail.position_ms),
+        "{} ms",
+        tail.position_ms
+    );
+    let next = pump_until(1000, |s| s.track == 1);
+    assert!(next.position_ms < 300.0, "{} ms", next.position_ms);
+    // A user skip is heard at once: no tail is shown.
+    qy_command(2, 0);
+    assert_eq!(snapshot().track, 0);
+}
+
+#[test]
+fn a_lossless_container_the_system_plays_directly_is_preferred() {
+    let _fixture = Fixture::start();
+    wav(0, 44100, 16);
+    // Only S32LE reports direct playback: the 16-bit file goes out padded.
+    DRIVER.lock().unwrap().direct_only = 3;
+    qy_play(24, 1, 0);
+    let playing = pump_until(1500, |s| s.playing > 0);
+    assert_eq!((playing.output_bits, playing.direct), (32, 2));
+    pump_until(3000, |s| s.running == 0);
+    let streams = std::mem::take(&mut DRIVER.lock().unwrap().streams);
+    let raw = std::fs::read(test_path(0)).unwrap()[44..].to_vec();
+    let padded: Vec<u8> = raw
+        .chunks_exact(2)
+        .flat_map(|s| [0, 0, s[0], s[1]])
+        .collect();
+    assert_eq!(streams.len(), 1);
+    assert!(streams[0].1 == padded);
+}
+
+#[test]
+fn backlog_beyond_a_second_is_kept_when_the_route_reports_that_latency() {
+    let _fixture = Fixture::start();
+    wav_seconds(0, 44100, 16, 3);
+    {
+        let mut d = DRIVER.lock().unwrap();
+        d.lag = 66_150;
+        d.latency_ms = 2000;
+        d.realtime = true;
+    }
+    qy_play(25, 1, 0);
+    let heard = pump_until(3000, |s| s.playing > 0 && s.position_ms > 200.0);
+    assert_eq!(Player::global().shared.backlog.load(Relaxed), 66_150);
+    assert_eq!(heard.offload, 2);
+    assert!(heard.queue_low_ms >= 0.0);
+}
+
+#[test]
+fn a_restored_queue_waits_paused_and_resumes_at_the_saved_frame() {
+    let _fixture = Fixture::start();
+    wav(0, 44100, 16);
+    wav(1, 44100, 16);
+    qy_restore(26, 2, 1, 500, 44100);
+    std::thread::sleep(Duration::from_millis(50));
+    let parked = snapshot();
+    assert_eq!(
+        (parked.track, parked.playing, parked.play_intent),
+        (1, 0, 0)
+    );
+    assert_eq!(parked.position_ms, 500.0);
+    assert!(DRIVER.lock().unwrap().streams.is_empty());
+    // Moving the slider before resuming moves the start.
+    qy_command(4, 600);
+    assert_eq!(snapshot().position_ms, 600.0);
+    qy_command(1, 0);
+    pump_until(3000, |s| s.running == 0);
+    let streams = std::mem::take(&mut DRIVER.lock().unwrap().streams);
+    let raw = std::fs::read(test_path(1)).unwrap()[44..].to_vec();
+    assert_eq!(streams.len(), 1);
+    assert!(streams[0].1 == raw[26_460 * 4..]);
 }

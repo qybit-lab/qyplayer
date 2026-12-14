@@ -23,11 +23,9 @@ add_custom_command(
 add_custom_target(qy_rust DEPENDS "${RUST_LIB}")
 
 set(CMAKE_C_STANDARD 11)
-add_library(qy SHARED module.cpp audio.c spectrum.cpp)
+add_library(qy SHARED module.cpp audio.c)
 add_dependencies(qy qy_rust)
 target_compile_features(qy PRIVATE cxx_std_20)
-# FAST Kit ships in the HarmonyOS extension to the OpenHarmony sysroot.
-target_link_directories(qy PRIVATE "${HMOS_SDK_NATIVE}/sysroot/usr/lib/aarch64-linux-ohos")
 set_target_properties(qy PROPERTIES SKIP_BUILD_RPATH TRUE)
-target_link_libraries(qy PRIVATE "${RUST_LIB}" libace_napi.z.so libohaudio.so libfast_dsp.so unwind m)
+target_link_libraries(qy PRIVATE "${RUST_LIB}" libace_napi.z.so libohaudio.so unwind m)
 target_link_options(qy PRIVATE "-Wl,--no-undefined")
