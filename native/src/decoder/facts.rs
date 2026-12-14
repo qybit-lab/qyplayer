@@ -25,6 +25,10 @@ pub(crate) struct TrackFacts {
     pub channels: u32,
     pub reference: Option<[u8; 16]>,
     pub integrity: Integrity,
+    /// MP3 only: bytes skipped between frames to regain sync.
+    pub skipped_bytes: u64,
+    /// MP3 only: frames with a valid header that could not be decoded.
+    pub bad_frames: u32,
 }
 
 impl TrackFacts {

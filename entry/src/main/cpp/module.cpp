@@ -17,7 +17,7 @@ struct QySnapshot {
     uint32_t sourceRate, sourceBits, sourceChannels, sourceFloat, lossy;
     uint32_t outputRate, outputBits, outputFloat;
     uint32_t fileRate, fileBits, fileChannels, readRate, readChannels, readSample, streamId, streamEffect;
-    double fileBytes, positionMs, durationMs, underruns, queued;
+    double fileBytes, positionMs, durationMs, underruns, queued, skippedBytes, badFrames;
 };
 
 extern "C" {
@@ -231,6 +231,8 @@ napi_value Snapshot(napi_env env, napi_callback_info)
     SetNumber(env, out, "durationMs", snap.durationMs);
     SetNumber(env, out, "underruns", snap.underruns);
     SetNumber(env, out, "queued", snap.queued);
+    SetNumber(env, out, "skippedBytes", snap.skippedBytes);
+    SetNumber(env, out, "badFrames", snap.badFrames);
     SetText(env, out, "error", error);
     SetText(env, out, "diagnostic", diagnostic);
     return out;

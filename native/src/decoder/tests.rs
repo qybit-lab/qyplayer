@@ -230,3 +230,125 @@ fn flac_digest_missing_or_invalid_never_gets_a_positive_badge() {
         encoded[26..42].fill(0);
     }
 }
+
+fn sine_mp3(frames: usize) -> Vec<u8> {
+    let source: Vec<i32> = (0..frames)
+        .flat_map(|i| {
+            let sample = ((i as f64 * 0.05).sin() * 1_000_000_000.0) as i32;
+            [sample, sample / 2]
+        })
+        .collect();
+    encode(&source, 44_100, 32, "libmp3lame", "mp3")
+}
+
+#[test]
+fn mp3_trailing_tags_end_the_track_without_an_error() {
+    let (mut decoder, _) = FormatsDecoder::new().unwrap();
+    let frames = 44_100;
+    let clean = sine_mp3(frames);
+    let mut lyrics3 = b"LYRICSBEGININD0000210".to_vec();
+    lyrics3.extend_from_slice(b"000027LYRICS200");
+    let mut ape = b"APETAGEX".to_vec();
+    ape.extend_from_slice(&[0xff; 24]); // Header bytes that look like sync.
+    let mut id3v1 = b"TAG".to_vec();
+    id3v1.resize(128, 0xff);
+    for trailer in [ape.clone(), id3v1.clone(), [lyrics3, ape, id3v1].concat()] {
+        let file = [clean.as_slice(), &trailer].concat();
+        for step in [17, 4096, file.len()] {
+            let (_, pcm) = decode(&mut decoder, &file, step);
+            assert_eq!(pcm.len(), frames * 2);
+            assert_eq!(
+                (decoder.mp3.skipped_bytes(), decoder.mp3.bad_frames()),
+                (0, 0)
+            );
+        }
+    }
+}
+
+#[test]
+fn mp3_without_xing_end_ignores_trailing_tags() {
+    let (mut decoder, _) = FormatsDecoder::new().unwrap();
+    let clean = sine_mp3(10_000);
+    let (_, expected) = decode(&mut decoder, &clean, clean.len());
+    // Strip the Xing/LAME frame: frames are decoded until the end of the data.
+    let start = 10
+        + clean[6..10]
+            .iter()
+            .fold(0, |n, &b| n * 128 + usize::from(b));
+    let first = mp3::frame_len(&clean[start..]).unwrap();
+    let mut bare = clean[start + first..].to_vec();
+    bare.extend_from_slice(b"APETAGEX\xff\xfb\x90\x64");
+    let (_, pcm) = decode(&mut decoder, &bare, 33);
+    assert!(pcm.len() >= expected.len());
+    assert_eq!(decoder.mp3.skipped_bytes(), 0);
+}
+
+#[test]
+fn mp3_regains_sync_after_inserted_bytes_and_reports_them() {
+    let (mut decoder, _) = FormatsDecoder::new().unwrap();
+    let frames = 44_100;
+    let clean = sine_mp3(frames);
+    let (_, reference) = decode(&mut decoder, &clean, clean.len());
+    let middle = clean.len() / 2;
+    // A false sync word inside the junk must not be accepted.
+    let junk = [0x00, 0xff, 0xfb, 0x90, 0x00, 0x12, 0x34];
+    let damaged = [&clean[..middle], &junk[..], &clean[middle..]].concat();
+    for step in [17, 1000, damaged.len()] {
+        let (_, pcm) = decode(&mut decoder, &damaged, step);
+        let lost = decoder.mp3.bad_frames() as usize;
+        assert!(lost <= 3, "{lost} frames dropped");
+        // The frame holding the insertion is decoded from its first bytes; the
+        // displaced tail of that frame is what gets skipped to regain sync.
+        assert!(decoder.mp3.skipped_bytes() >= junk.len() as u64);
+        assert!(decoder.mp3.skipped_bytes() < 2 * 1045);
+        assert!(pcm.len() <= reference.len() && pcm.len() >= reference.len() - 5 * 1152 * 2);
+        // Audio before the damage is unchanged.
+        assert_eq!(pcm[..20_000], reference[..20_000]);
+    }
+}
+
+#[test]
+fn non_mp3_data_is_still_rejected() {
+    let (mut decoder, _) = FormatsDecoder::new().unwrap();
+    let mut noise = vec![0_u8; 200_000];
+    let mut x = 1_u32;
+    for byte in &mut noise {
+        x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        *byte = (x >> 24) as u8;
+    }
+    decoder.reset();
+    let mut start = 0;
+    let result = loop {
+        match decoder.decode(&noise[start..], true) {
+            Ok(p) => {
+                start += p.consumed;
+                match p.status {
+                    Status::Frames(f) => decoder.release(f),
+                    Status::End => break Ok(()),
+                    _ => {}
+                }
+            }
+            Err(e) => break Err(e),
+        }
+    };
+    assert_eq!(result, Err(DecodeError::Unsupported));
+}
+
+#[test]
+fn mp3_undecodable_frame_is_dropped_and_counted() {
+    let (mut decoder, _) = FormatsDecoder::new().unwrap();
+    let clean = sine_mp3(44_100);
+    let (_, reference) = decode(&mut decoder, &clean, clean.len());
+    // MPEG-1 stereo side info follows the 4-byte header: main_data_begin (9),
+    // private (3), scfsi (8), then granule 0 channel 0: part2_3_length (12),
+    // big_values (9). Setting big_values above 288 makes the frame invalid.
+    let start = 10 + clean[6..10].iter().fold(0, |n, &b| n * 128 + usize::from(b));
+    let first = start + mp3::frame_len(&clean[start..]).unwrap();
+    let mut damaged = clean.clone();
+    damaged[first + 8] = 0xff;
+    damaged[first + 9] |= 0x80;
+    let (_, pcm) = decode(&mut decoder, &damaged, 64);
+    assert_eq!(decoder.mp3.bad_frames(), 1);
+    assert_eq!(decoder.mp3.skipped_bytes(), 0);
+    assert!(pcm.len() < reference.len());
+}

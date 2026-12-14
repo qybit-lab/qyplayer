@@ -371,6 +371,7 @@ class Playback {
       '播放模式 ' + modeName(state.mode) + ' · 序号 ' + (state.track + 1) + '/' + this.queue(state).length,
       '本次队列跳过 ' + state.skipped + ' · 本进程尾帧等待回退 ' + state.estimatedDrains,
       '整曲解码校验 ' + integrityLabel(state.integrity),
+      'MP3 失步跳过 ' + state.skippedBytes + ' 字节 · 无法解码丢弃 ' + state.badFrames + ' 帧',
       '文件头 ' + state.fileRate + ' Hz / ' + state.fileBits + ' bit',
       '解码 PCM ' + state.sourceRate + ' Hz / ' + state.sourceBits + ' bit',
       '流读回 ' + state.readRate + ' Hz / 格式码 ' + state.readSample + ' / ' + state.readChannels + ' 声道',

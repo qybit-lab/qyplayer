@@ -31,6 +31,8 @@ export interface NativeStatus {
   durationMs: number;
   underruns: number;
   queued: number;
+  skippedBytes: number;
+  badFrames: number;
   error: string;
   diagnostic: string;
 }

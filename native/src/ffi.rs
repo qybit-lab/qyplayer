@@ -64,6 +64,8 @@ struct Snapshot {
     duration_ms: f64,
     underruns: f64,
     queued: f64,
+    skipped_bytes: f64,
+    bad_frames: f64,
 }
 
 #[unsafe(no_mangle)]
@@ -142,6 +144,8 @@ extern "C" fn qy_snapshot(
                 out.file_channels = file.channels;
                 out.file_bytes = file.bytes as f64;
                 out.duration_ms = file.frames as f64 * frames_to_ms;
+                out.skipped_bytes = file.skipped_bytes as f64;
+                out.bad_frames = f64::from(file.bad_frames);
             }
         }
         if let Some(output) = status.device {

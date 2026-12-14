@@ -98,6 +98,17 @@ impl Header {
     }
 }
 
+// Non-audio bytes tolerated before the first frame, e.g. padding after an
+// ID3v2 tag whose declared size is too small. Beyond this the file is not MP3.
+const START_SEARCH: u64 = 64 * 1024;
+
+enum Resync {
+    /// A confirmed frame starts this many bytes ahead.
+    At(usize),
+    /// Discard this many bytes, then retry with more input.
+    Wait(usize),
+}
+
 pub(super) struct Mp3 {
     decoder: MpaDecoder,
     format: Option<SourceFormat>,
@@ -107,6 +118,11 @@ pub(super) struct Mp3 {
     pcm: [i32; 2304],
     begin: usize,
     end: usize,
+    /// Non-frame bytes since the last accepted frame. Counted as skipped only
+    /// once another frame follows; anything left at the end is a trailing tag.
+    pending_junk: u64,
+    skipped_bytes: u64,
+    bad_frames: u32,
 }
 
 impl Mp3 {
@@ -124,12 +140,80 @@ impl Mp3 {
             pcm: [0; 2304],
             begin: 0,
             end: 0,
+            pending_junk: 0,
+            skipped_bytes: 0,
+            bad_frames: 0,
         })
     }
 
     pub fn declared_frames(&self) -> Option<u64> {
         self.trim_end_frame
             .map(|end| end.saturating_sub(self.trim_start))
+    }
+
+    /// Bytes between frames that were skipped to regain frame sync.
+    pub fn skipped_bytes(&self) -> u64 {
+        self.skipped_bytes
+    }
+
+    /// Frames with a valid header that the decoder rejected and dropped.
+    pub fn bad_frames(&self) -> u32 {
+        self.bad_frames
+    }
+
+    fn matches(&self, header: &Header, reference: Option<(u32, u16)>) -> bool {
+        let reference = reference.or(self.format.map(|f| (f.sample_rate(), f.channels())));
+        reference.is_none_or(|(rate, channels)| header.rate == rate && header.channels == channels)
+    }
+
+    /// Whether `confirm` further consistent headers follow the one at the
+    /// start of `bytes`; `None` if more input is needed to tell.
+    fn chain(&self, mut bytes: &[u8], confirm: usize, eof: bool) -> Option<bool> {
+        let mut reference = None;
+        for n in 0..=confirm {
+            if n > 0 && bytes.is_empty() && eof {
+                // The candidate chain ends exactly at the end of the file.
+                return Some(true);
+            }
+            if bytes.len() < 4 {
+                return if eof { Some(false) } else { None };
+            }
+            let Some(header) = Header::read(bytes).filter(|h| self.matches(h, reference)) else {
+                return Some(false);
+            };
+            reference = Some((header.rate, header.channels));
+            let Some(rest) = bytes.get(header.bytes..) else {
+                return if eof { Some(false) } else { None };
+            };
+            bytes = rest;
+        }
+        Some(true)
+    }
+
+    /// Mid-stream one following header confirms a candidate. Before the first
+    /// frame, require two so that arbitrary data is not taken as MP3.
+    fn confirm(&self) -> usize {
+        if self.format.is_some() { 1 } else { 2 }
+    }
+
+    /// Find the next frame start after a byte that is not a usable header.
+    fn resync(&self, bytes: &[u8], eof: bool) -> Resync {
+        for at in 1..bytes.len() {
+            if bytes[at] != 0xff {
+                continue;
+            }
+            match self.chain(&bytes[at..], self.confirm(), eof) {
+                Some(true) => return Resync::At(at),
+                Some(false) => {}
+                None => return Resync::Wait(at),
+            }
+        }
+        // Keep a possible partial header for the next call.
+        Resync::Wait(if eof {
+            bytes.len()
+        } else {
+            bytes.len().saturating_sub(3)
+        })
     }
 }
 
@@ -142,6 +226,9 @@ impl Decoder for Mp3 {
         self.trim_end_frame = None;
         self.begin = 0;
         self.end = 0;
+        self.pending_junk = 0;
+        self.skipped_bytes = 0;
+        self.bad_frames = 0;
     }
 
     fn format(&self) -> Option<SourceFormat> {
@@ -168,99 +255,147 @@ impl Decoder for Mp3 {
         }
         loop {
             let bytes = &input[consumed..];
-            let status = if bytes.is_empty() && eof {
-                if self.format.is_none()
-                    || self
-                        .trim_end_frame
-                        .is_some_and(|end| self.source_frames < end)
+            if self
+                .trim_end_frame
+                .is_some_and(|end| self.source_frames >= end)
+            {
+                // Past the end declared by the Xing/LAME header: only tags
+                // (ID3v1, APEv2, Lyrics3) or padding remain.
+                return Ok(Progress {
+                    consumed: input.len(),
+                    status: if eof { Status::End } else { Status::NeedInput },
+                });
+            }
+            if bytes.is_empty() && eof {
+                if self.format.is_none() {
+                    return Err(DecodeError::Unsupported);
+                }
+                if self
+                    .trim_end_frame
+                    .is_some_and(|end| self.source_frames < end)
                 {
                     return Err(DecodeError::Truncated);
                 }
-                Status::End
-            } else if bytes.starts_with(b"TAG") && self.format.is_some() && bytes.len() >= 128 {
-                consumed += 128;
-                continue;
-            } else if self.format.is_some()
-                && bytes.len() < 128
-                && b"TAG".starts_with(&bytes[..bytes.len().min(3)])
-                && !eof
-            {
-                Status::NeedInput
-            } else if bytes.len() < 4 {
-                if eof {
-                    return Err(DecodeError::Truncated);
-                }
-                Status::NeedInput
-            } else {
-                let header = Header::read(bytes).ok_or(DecodeError::Unsupported)?;
-                let Some(data) = bytes.get(..header.bytes) else {
-                    if eof {
-                        return Err(DecodeError::Truncated);
+                return Ok(Progress {
+                    consumed,
+                    status: Status::End,
+                });
+            }
+            let mut header = Header::read(bytes).filter(|h| self.matches(h, None));
+            if header.is_some() && self.pending_junk > 0 {
+                // Sync was lost: confirm this candidate as well, even when an
+                // earlier call stopped right before it to wait for input.
+                match self.chain(bytes, self.confirm(), eof) {
+                    Some(true) => {}
+                    Some(false) => header = None,
+                    None => {
+                        return Ok(Progress {
+                            consumed,
+                            status: Status::NeedInput,
+                        });
                     }
+                }
+            }
+            let Some(header) = header else {
+                let (skip, wait) = match self.resync(bytes, eof) {
+                    Resync::At(skip) => (skip, false),
+                    Resync::Wait(skip) => (skip, !eof),
+                };
+                self.pending_junk += skip as u64;
+                if self.format.is_none() && self.pending_junk > START_SEARCH {
+                    return Err(DecodeError::Unsupported);
+                }
+                consumed += skip;
+                if wait {
                     return Ok(Progress {
                         consumed,
                         status: Status::NeedInput,
                     });
-                };
-                let layout =
-                    ChannelLayout::default_for(header.channels).ok_or(DecodeError::Unsupported)?;
-                let format = SourceFormat::float(header.rate, layout, SampleEncoding::Float32)
-                    .map_err(|_| DecodeError::Unsupported)?
-                    .lossy();
-                let first = self.format.is_none();
-                if self.format.is_some_and(|f| f != format) {
-                    return Err(DecodeError::Unsupported);
                 }
-                self.format = Some(format);
-                if first && let Some((start, end)) = header.gapless(data) {
-                    self.trim_start = start;
-                    self.trim_end_frame = end;
-                    consumed += header.bytes;
-                    continue;
-                }
-
-                let packet = Packet::new_from_slice(0, self.source_frames, header.frames, data);
-                let audio = self
-                    .decoder
-                    .decode(&packet)
-                    .map_err(|_| DecodeError::Malformed)?;
-                let AudioBufferRef::F32(audio) = audio else {
-                    return Err(DecodeError::Unsupported);
-                };
-                let channels = usize::from(header.channels);
-                let start = self
-                    .trim_start
-                    .saturating_sub(self.source_frames)
-                    .min(audio.frames() as u64) as usize;
-                let end = self
-                    .trim_end_frame
-                    .map_or(audio.frames() as u64, |end| {
-                        end.saturating_sub(self.source_frames)
-                    })
-                    .min(audio.frames() as u64) as usize;
-                self.source_frames += audio.frames() as u64;
-                consumed += header.bytes;
-                let frames = end.saturating_sub(start);
-                if frames == 0 {
-                    continue;
-                }
-                if frames > self.pcm.len() / channels {
-                    return Err(DecodeError::Malformed);
-                }
-                for (frame, output) in (start..end).zip(self.pcm.chunks_exact_mut(channels)) {
-                    for (ch, sample) in output.iter_mut().enumerate() {
-                        *sample = audio.chan(ch)[frame].to_bits() as i32;
-                    }
-                }
-                self.begin = 0;
-                self.end = frames * channels;
-                Status::Frames(frames)
+                continue;
             };
-            return Ok(Progress { consumed, status });
+            let Some(data) = bytes.get(..header.bytes) else {
+                if eof {
+                    // A cut-off last frame. The end check above reports a
+                    // file that is shorter than its Xing/LAME header says.
+                    consumed = input.len();
+                    continue;
+                }
+                return Ok(Progress {
+                    consumed,
+                    status: Status::NeedInput,
+                });
+            };
+            self.skipped_bytes += std::mem::take(&mut self.pending_junk);
+            let layout =
+                ChannelLayout::default_for(header.channels).ok_or(DecodeError::Unsupported)?;
+            let format = SourceFormat::float(header.rate, layout, SampleEncoding::Float32)
+                .map_err(|_| DecodeError::Unsupported)?
+                .lossy();
+            let first = self.format.is_none();
+            self.format = Some(format);
+            if first && let Some((start, end)) = header.gapless(data) {
+                self.trim_start = start;
+                self.trim_end_frame = end;
+                consumed += header.bytes;
+                continue;
+            }
+
+            let packet = Packet::new_from_slice(0, self.source_frames, header.frames, data);
+            consumed += header.bytes;
+            let audio = match self.decoder.decode(&packet) {
+                Ok(audio) => audio,
+                Err(_) => {
+                    // Typically the first frames after a resync, whose bit
+                    // reservoir lies in the lost data. Drop the frame but keep
+                    // the timeline used for the gapless trim.
+                    self.bad_frames += 1;
+                    self.source_frames += header.frames;
+                    continue;
+                }
+            };
+            let AudioBufferRef::F32(audio) = audio else {
+                return Err(DecodeError::Unsupported);
+            };
+            let channels = usize::from(header.channels);
+            let start = self
+                .trim_start
+                .saturating_sub(self.source_frames)
+                .min(audio.frames() as u64) as usize;
+            let end = self
+                .trim_end_frame
+                .map_or(audio.frames() as u64, |end| {
+                    end.saturating_sub(self.source_frames)
+                })
+                .min(audio.frames() as u64) as usize;
+            self.source_frames += audio.frames() as u64;
+            let frames = end.saturating_sub(start);
+            if frames == 0 {
+                continue;
+            }
+            if frames > self.pcm.len() / channels {
+                return Err(DecodeError::Malformed);
+            }
+            for (frame, output) in (start..end).zip(self.pcm.chunks_exact_mut(channels)) {
+                for (ch, sample) in output.iter_mut().enumerate() {
+                    *sample = audio.chan(ch)[frame].to_bits() as i32;
+                }
+            }
+            self.begin = 0;
+            self.end = frames * channels;
+            return Ok(Progress {
+                consumed,
+                status: Status::Frames(frames),
+            });
         }
     }
 }
 
 pub(super) fn declared(data: &[u8]) -> Option<(u32, u16)> {
     Header::read(data).map(|h| (h.rate, h.channels))
+}
+
+#[cfg(test)]
+pub(super) fn frame_len(data: &[u8]) -> Option<usize> {
+    Header::read(data).map(|h| h.bytes)
 }

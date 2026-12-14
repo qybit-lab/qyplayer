@@ -94,6 +94,16 @@ impl FormatsDecoder {
         }
     }
 
+    fn record_mp3_repairs(&self) {
+        if let Some(tracks) = &self.tracks
+            && let Ok(mut all) = tracks.facts.lock()
+            && let Some(facts) = all.get_mut(&tracks.current.load(Relaxed))
+        {
+            facts.skipped_bytes = self.mp3.skipped_bytes();
+            facts.bad_frames = self.mp3.bad_frames();
+        }
+    }
+
     pub fn declared_frames(&self) -> Option<u64> {
         match self.codec {
             Codec::Unknown => None,
@@ -227,6 +237,9 @@ impl Decoder for FormatsDecoder {
             };
         }
         let progress = self.selected_mut().decode(input, eof)?;
+        if progress.status == Status::End && self.codec == Codec::Mp3 {
+            self.record_mp3_repairs();
+        }
         if progress.status == Status::End
             && let Some(digest) = self.digest.take()
             && let Some(tracks) = &self.tracks

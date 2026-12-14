@@ -736,6 +736,13 @@ struct Index {
               .fontColor(this.status?.integrity === 4 ? '#FFAB89' : this.status?.integrity === 3 ? this.tint() : DIM)
           }.width('100%').padding({ left: 41, bottom: 5 })
         }
+        if (this.status?.skippedBytes || this.status?.badFrames) {
+          Row({ space: 7 }) {
+            Text('MP3').fontSize(10).fontFamily('monospace').fontColor(DIM)
+            Text('失步跳过 ' + (this.status?.skippedBytes ?? 0) + ' 字节 · 丢弃 ' +
+              (this.status?.badFrames ?? 0) + ' 个损坏帧').fontSize(12).layoutWeight(1).fontColor('#FFAB89')
+          }.width('100%').padding({ left: 41, bottom: 5 })
+        }
         this.LinkStep(3)
         this.LinkStep(4)
         this.LinkStep(5)
