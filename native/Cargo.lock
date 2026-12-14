@@ -55,7 +55,7 @@ dependencies = [
 
 [[package]]
 name = "qy-harmony"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "qy-codec-auto",
  "qy-codec-mp3",

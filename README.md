@@ -26,7 +26,7 @@ FLAC 的完整性由解码器逐帧检查：每帧的帧头 CRC-8 与整帧 CRC-
 
 ## 构建和手机安装
 
-**只想试装**　使用带预编译库的 DevEco ZIP，按照[真机试装说明](docs/phone.md)在电脑上自动签名并运行。未签名 HAP 无法直接安装到普通零售手机。应用包名为 `lab.qybit.player`，版本为 `0.2.2`。详见[需求与验收对照](docs/acceptance.md)。
+**只想试装**　使用带预编译库的 DevEco ZIP，按照[真机试装说明](docs/phone.md)在电脑上自动签名并运行。未签名 HAP 无法直接安装到普通零售手机。应用包名为 `lab.qybit.player`，版本为 `0.2.3`。详见[需求与验收对照](docs/acceptance.md)。
 
 ### 从源码构建
 
