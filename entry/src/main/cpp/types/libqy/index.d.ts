@@ -58,6 +58,8 @@ export const setResolver: (open: (generation: number, track: number) => number, 
 export const clearResolver: () => void;
 export const leaseFd: (fd: number) => number;
 export const play: (generation: number, count: number, track: number) => void;
+/** Paused at millis of a source at rate Hz; nothing opens until resumed. */
+export const restore: (generation: number, count: number, track: number, millis: number, rate: number) => void;
 export const command: (kind: number, value: number) => void;
 export const snapshot: () => NativeStatus;
 export const visual: () => PcmWindow | undefined;

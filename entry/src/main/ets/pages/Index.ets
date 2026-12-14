@@ -2,11 +2,17 @@ import { common } from '@kit.AbilityKit';
 import { uiMaterial } from '@kit.ArkUI';
 import { image } from '@kit.ImageKit';
 import { NativeStatus } from 'libqy.so';
-import { chooseFiles, chooseFolder, Library, Track, TrackDetails } from '../model/Library';
+import { chooseFiles, chooseFolder, Library, scanFolder, Track, TrackDetails } from '../model/Library';
+import { store } from '../model/Store';
 import { Line, currentLine, linePosition } from '../model/Lyrics';
 import { Command, playback, PlayMode, modeName, nextMode } from '../model/Playback';
 import { routeBadge, pcmBadge } from '../model/Route';
 import { Pulse } from './Pulse';
+
+// Settings that survive a restart. PersistentStorage writes these AppStorage
+// keys to the app's own storage whenever they change.
+PersistentStorage.persistProp('qyMotion', true);
+PersistentStorage.persistProp('qyPulseLook', 'line');
 
 const BACK: string = '#101115';
 const SURFACE: string = '#22242A';
@@ -61,6 +67,7 @@ struct Index {
   @StorageLink('qySpatial') spatial: boolean = false;
   @StorageLink('qyReduceMotion') @Watch('setMaterial') reduceMotion: boolean = false;
   @StorageLink('qyMotion') @Watch('setMaterial') dynamic: boolean = true;
+  @StorageLink('qyPulseLook') pulseLook: string = 'line';
   @State private route: string = 'library';
   @State private libraryTitle: string = '';
   @State private count: number = 0;
@@ -130,6 +137,53 @@ struct Index {
   aboutToAppear(): void {
     this.setMaterial();
     playback.observe((status: NativeStatus, details?: TrackDetails) => this.refresh(status, details));
+    this.restoreLibrary();
+  }
+
+  private adopt(library: Library): void {
+    this.library = library;
+    this.libraryKey++;
+    this.folders = library.root.length > 0 && library.tracks.some((t: Track) => t.relative.includes('/'));
+    this.libraryTitle = library.title;
+    this.count = library.tracks.length;
+    this.changeFolder('');
+  }
+
+  // Show last run's library at once from the saved list, put the queue back
+  // paused where it stopped, then rescan a folder in the background.
+  private async restoreLibrary(): Promise<void> {
+    if (this.count > 0) {
+      return;
+    }
+    const restored = await store.restoreLibrary();
+    if (restored === undefined || restored.library.tracks.length === 0 || this.count > 0) {
+      return;
+    }
+    if (!restored.usable) {
+      this.message = '系统没有保留对“' + restored.library.title + '”的访问权限，请重新选择';
+      return;
+    }
+    this.adopt(restored.library);
+    const place = await store.loadPlace();
+    const track = place ? restored.library.tracks.find((t: Track) => t.uri === place.uri) : undefined;
+    if (place !== undefined && track !== undefined && this.library === restored.library) {
+      playback.restore(restored.library, track, place);
+    }
+    if (restored.library.root.length > 0) {
+      try {
+        const fresh = await scanFolder(restored.library.root);
+        const before = restored.library.tracks.map((t: Track) => t.uri + '|' + t.lyricsUri).join('\n');
+        const after = fresh.tracks.map((t: Track) => t.uri + '|' + t.lyricsUri).join('\n');
+        // The queue keeps its own track list, so replacing the library is safe.
+        if (before !== after && this.library === restored.library) {
+          fresh.title = restored.library.title;
+          this.adopt(fresh);
+          store.saveLibrary(fresh, false);
+        }
+      } catch (_) {
+        // The saved list stays; files that are gone report when played.
+      }
+    }
   }
 
   aboutToDisappear(): void {
@@ -343,12 +397,8 @@ struct Index {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const library = useFolder ? await chooseFolder(context) : await chooseFiles(context);
       if (library !== undefined) {
-        this.library = library;
-        this.libraryKey++;
-        this.folders = useFolder && library.tracks.some((t: Track) => t.relative.includes('/'));
-        this.libraryTitle = library.title;
-        this.count = library.tracks.length;
-        this.changeFolder('');
+        this.adopt(library);
+        store.saveLibrary(library, true);
       }
     } catch (_) {
       this.message = useFolder ? '无法读取所选目录。可以改为选择音乐文件。' : '无法读取所选文件。';
@@ -397,7 +447,9 @@ struct Index {
   private sourceText(): string {
     const s = this.status;
     if (s === undefined || !s.sourceRate) {
-      return s?.error ? '未建立音频流' : '读取中';
+      if (s?.error) { return '未建立音频流'; }
+      // A queue restored from the last run opens its file on play.
+      return s?.running && !s.playIntent ? '按播放继续' : '读取中';
     }
     const rate = (s.sourceRate / 1000) + ' kHz';
     if (s.lossy) {
@@ -574,6 +626,13 @@ struct Index {
         Toggle({ type: ToggleType.Switch, isOn: this.dynamic && !this.reduceMotion }).selectedColor('#BB8250')
           .enabled(!this.reduceMotion).onChange((value: boolean) => { this.dynamic = value; })
       }.height(44).width('100%')
+      if (this.dynamic && !this.reduceMotion) {
+        Row({ space: 8 }) {
+          Text('样式').fontSize(13).fontColor(MUTED).layoutWeight(1).margin({ left: 32 })
+          this.LookChoice('line', '线条')
+          this.LookChoice('particles', '粒子')
+        }.height(36).width('100%')
+      }
       Divider().color(RULE).margin({ top: 2, bottom: 2 })
       // For reporting a problem; not needed to listen to music.
       Row({ space: 12 }) {
@@ -586,6 +645,14 @@ struct Index {
       })
     }.padding({ left: 18, right: 18, top: 6, bottom: 6 }).borderRadius(20)
       .backgroundColor(this.material ? Color.Transparent : SURFACE).systemMaterial(this.material)
+  }
+
+  @Builder
+  private LookChoice(look: string, label: string) {
+    Text(label).fontSize(13).fontColor(this.pulseLook === look ? BACK : DIM)
+      .backgroundColor(this.pulseLook === look ? ACCENT : '#13FFFFFF')
+      .padding({ left: 12, right: 12, top: 5, bottom: 5 }).borderRadius(14)
+      .accessibilityText('律动样式：' + label).onClick(() => { this.pulseLook = look; })
   }
 
   @Builder
@@ -848,7 +915,7 @@ struct Index {
       Blank()
       if (this.dynamic && !this.reduceMotion) {
         Pulse({ motionAllowed: this.foreground && this.screenOn && this.route === 'player' && this.panel === 'cover',
-          playing: this.status?.playing === 1, tint: this.tint(), identity: this.trackUri })
+          playing: this.status?.playing === 1, tint: this.tint(), identity: this.trackUri, look: this.pulseLook })
       } else {
         Text(this.reduceMotion ? '已跟随系统减少动态效果' : '静态模式').height(50).fontSize(12).fontColor(MUTED)
       }

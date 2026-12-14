@@ -32,6 +32,7 @@ test('new track, format and natural boundaries arrive without a tick interval or
   }
   const pending = [];
   const { playback, Command } = load('Playback', {
+    store: { init() {}, savePlace() {} }, SavedPlace: class {},
     Route: class { start() {} update() {} stop() {} },
     native, TrackDetails, setInterval: () => -1, clearInterval: () => {},
     readDetails: () => new Promise(resolve => pending.push(resolve))
@@ -94,6 +95,7 @@ test('one-tap lyric alignment uses live track time and preserves the original LR
   const { parseLrc, currentLine, linePosition } = load('Lyrics', {}, '{parseLrc,currentLine,linePosition}');
   const state = { generation: 2, track: 3, outputRate: 96000, positionMs: 2350.4 };
   const { playback, streamEffectLabel } = load('Playback', {
+    store: { init() {}, savePlace() {} }, SavedPlace: class {},
     Route: class {}, native: { snapshot: () => state }
   }, '{playback,streamEffectLabel}');
   const lines = parseLrc('[offset:50]\n[00:01.00]first\n[00:03.00]second');
@@ -157,7 +159,7 @@ test('PCM trace remains visible after FFT failure, then settles on pause and sto
   const src = readFileSync(new URL('../entry/src/main/ets/pages/Pulse.ets',import.meta.url),'utf8');
   const plain = src.slice(src.indexOf('export struct'),src.indexOf('  build()'))
     .replace('export struct Pulse', 'class Pulse')
-    .replace(/@Prop @Watch\('[a-zA-Z]+'\) /g,'').replace(/@Component(Inactive|Active)/g,'')+'}';
+    .replace(/@Prop @Watch\('[a-zA-Z]+'\) /g,'').replace(/@State /g,'').replace(/@Component(Inactive|Active)/g,'')+'}';
   const js = stripTypeScriptTypes(plain, {mode:'transform'});
   const heights = [];
   const commands = [];
@@ -215,6 +217,7 @@ test('AVSession supports precisely the three player modes, controls and reports 
   const avSession = {LoopMode, PlaybackState:{PLAYBACK_STATE_PLAY:1},createAVSession: async()=>session};
   const wantAgent = {OperationType:{},WantAgentFlags:{}, getWantAgent:async()=>({})};
   const {playback, nextMode, modeName} = load('Playback', {
+    store: { init() {}, savePlace() {} }, SavedPlace: class {},
     avSession, wantAgent, Route: class {}
   }, '{playback, nextMode, modeName}');
   playback.context={abilityInfo:{}};
@@ -241,6 +244,7 @@ test('a failed background task request is retried, not recorded as running', asy
   };
   const state = {generation: 1, track: 0, running: 1, playIntent: 1, focusLost: 0, streamId: 0};
   const {playback} = load('Playback', {
+    store: { init() {}, savePlace() {} }, SavedPlace: class {},
     backgroundTaskManager, Route: class { update() {} }, Date: {now: () => now},
     native: {snapshot: () => state}, hilog: {error() {}, warn() {}}
   }, '{playback}');
@@ -291,6 +295,7 @@ test('NearLink and hearing aids are declared so the route is not reported as an 
 
 test('a playback problem becomes one plain prompt naming the track', () => {
   const { playback, problemText, directLabel } = load('Playback', {
+    store: { init() {}, savePlace() {} }, SavedPlace: class {},
     Route: class {}, native: {}
   }, '{playback, problemText, directLabel}');
   playback.queues.set(3, [{title: '第一首'}, {title: '坏文件'}]);
@@ -304,4 +309,67 @@ test('a playback problem becomes one plain prompt naming the track', () => {
   assert.match(problemText(1, 0), /重新选择音乐目录/);
   assert.equal(problemText(99, 0), '无法播放');
   assert.deepEqual([0, 1, 2].map(directLabel), ['未知', '不支持（经系统混音）', '支持（系统可绕过混音）']);
+});
+
+test('particle look emits by band level while playing and stops when paused', async () => {
+  const trace = load('Trace',{},'trace');
+  const signal = Float32Array.from({length:512}, (_,i) => Math.sin(2*Math.PI*i/40)*0.4);
+  const src = readFileSync(new URL('../entry/src/main/ets/pages/Pulse.ets',import.meta.url),'utf8');
+  const plain = src.slice(src.indexOf('export struct'),src.indexOf('  build()'))
+    .replace('export struct Pulse', 'class Pulse')
+    .replace(/@Prop @Watch\('[a-zA-Z]+'\) /g,'').replace(/@State /g,'').replace(/@Component(Inactive|Active)/g,'')+'}';
+  const js = stripTypeScriptTypes(plain, {mode:'transform'});
+  const mocks = {
+    taskpool:{Task: class {}, execute: async () => [0.8, 0.5, 0.3, 0.4]},
+    spectrum:()=>{}, trace, setInterval:()=>42,clearInterval:()=>{},
+    native:{command(){},visual:()=>({pcm:signal,rate:44100})},
+    AppStorage:{setOrCreate(){}}, RenderingContextSettings:class {}, CanvasRenderingContext2D:class {}
+  };
+  const pulse=Function(...Object.keys(mocks),js+'; return new Pulse()')(...Object.values(mocks));
+  Object.assign(pulse,{ready:true,playing:true,motionAllowed:true,tint:'#FFDD99',look:'particles',span:300});
+  pulse.sync();
+  await pulse.sample();
+  for (let i=0;i<12;i++){pulse.lastSample=Date.now();pulse.frame();}
+  assert.ok(pulse.rates[0] > 0, String(pulse.rates));
+  assert.equal(pulse.emitters().length, 3);
+  assert.ok(pulse.emitters().every(e => e.size.width > 0));
+  pulse.playing=false;
+  pulse.sync();
+  for(let i=0;i<30;i++) pulse.frame();
+  assert.deepEqual(pulse.rates, [0, 0, 0]);
+});
+
+test('a restored queue starts paused at the saved place, and pausing saves the place', () => {
+  let state = { generation: 0, track: 0, running: 0, playIntent: 0, positionMs: 0, sourceRate: 0, mode: 0 };
+  const calls = [];
+  const saved = [];
+  const native = {
+    setResolver() {}, clearResolver() {},
+    snapshot: () => ({ ...state }),
+    restore: (generation, count, track, ms, rate) => {
+      calls.push(['restore', count, track, ms, rate]);
+      state = { ...state, generation, track, running: 1, positionMs: ms, sourceRate: 0 };
+    },
+    command: (kind, value) => calls.push(['command', kind, value])
+  };
+  class SavedPlace {}
+  const { playback, Command } = load('Playback', {
+    store: { init() {}, savePlace: place => saved.push(place) }, SavedPlace,
+    Route: class { start() {} update() {} stop() {} }, native,
+    TrackDetails: class { constructor(t) { this.title = t.title; } },
+    setInterval: () => -1, clearInterval: () => {}, readDetails: () => new Promise(() => {})
+  }, '{playback, Command}');
+  playback.init({});
+  const tracks = [{ title: 'A', uri: 'a' }, { title: 'B', uri: 'b' }];
+  playback.restore({ tracks }, tracks[1], { uri: 'b', positionMs: 61234.4, rate: 96000, mode: 3 });
+  assert.deepEqual(calls[0], ['command', Command.SetMode, 3]);
+  assert.deepEqual(calls[1], ['restore', 2, 1, 61234, 96000]);
+  // Already running: a second restore does nothing.
+  playback.restore({ tracks }, tracks[0], { uri: 'a', positionMs: 0, rate: 0, mode: 0 });
+  assert.equal(calls.filter(c => c[0] === 'restore').length, 1);
+  state = { ...state, playIntent: 1, positionMs: 70500, sourceRate: 96000, mode: 3 };
+  playback.command(Command.Pause);
+  assert.equal(saved.at(-1).uri, 'b');
+  assert.equal(saved.at(-1).positionMs, 70500);
+  assert.equal(saved.at(-1).rate, 96000);
 });

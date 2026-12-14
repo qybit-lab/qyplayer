@@ -128,6 +128,18 @@ pub(crate) struct Tail {
     pub source: Option<qy_pcm_format::SourceFormat>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Parked {
+    pub millis: u32,
+    pub rate: u32,
+}
+
+impl Parked {
+    fn frame(self) -> u64 {
+        u64::from(self.millis) * u64::from(self.rate) / 1000
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct State {
     pub generation: u32,
@@ -137,6 +149,8 @@ pub(crate) struct State {
     /// The previous track while its tail is still in system buffers, see
     /// `ffi::heard`.
     pub tail: Option<Tail>,
+    /// A restored queue waiting for the user to resume, see `Player::restore`.
+    pub parked: Option<Parked>,
     pub error: String,
     pub running: bool,
     pub order: Order,
@@ -239,6 +253,16 @@ impl Player {
     }
 
     pub fn play(&self, generation: u32, count: u32, track: u32) {
+        self.play_at(generation, count, track, None);
+    }
+
+    /// Put a queue back as it was when the app last ran: paused at `millis`
+    /// of a source at `rate` Hz. Nothing is opened until the user resumes.
+    pub fn restore(&self, generation: u32, count: u32, track: u32, millis: u32, rate: u32) {
+        self.play_at(generation, count, track, Some(Parked { millis, rate }));
+    }
+
+    fn play_at(&self, generation: u32, count: u32, track: u32, parked: Option<Parked>) {
         if track >= count {
             return;
         }
@@ -250,17 +274,18 @@ impl Player {
         state.count = count;
         let mode = state.order.mode;
         state.order.reset(mode, count, track);
-        state.play_intent = true;
+        state.play_intent = parked.is_none();
         self.schedule(
             &mut state,
             Request {
                 generation,
                 count,
                 track,
-                frame: 0,
-                paused: false,
+                frame: parked.map_or(0, Parked::frame),
+                paused: parked.is_some(),
             },
         );
+        state.parked = parked;
     }
 
     pub fn skip(&self, delta: i32) {
@@ -340,6 +365,17 @@ impl Player {
 
     pub fn seek(&self, millis: u32) {
         let mut state = self.shared.lock();
+        if state.status.is_none()
+            && let Some(parked) = &mut state.parked
+        {
+            // Restored and not resumed yet: move the parked start.
+            parked.millis = millis;
+            let frame = parked.frame();
+            if let Some(request) = &mut state.pending {
+                request.frame = frame;
+            }
+            return;
+        }
         let Some(rate) = state.status.and_then(|s| s.source).map(|f| f.sample_rate()) else {
             return;
         };
@@ -366,6 +402,7 @@ impl Player {
         state.running = false;
         state.status = None;
         state.tail = None;
+        state.parked = None;
         self.shared.visual.clear();
         if let Some(commands) = &state.commands {
             let _ = commands.send(Command::Stop);
@@ -378,6 +415,10 @@ impl Player {
         }
         state.pending = Some(request);
         state.tail = None;
+        // A mode change while still parked keeps the restored position.
+        if !(request.paused && request.track == state.track && request.frame > 0) {
+            state.parked = None;
+        }
         state.diagnostic.clear();
         if request.paused && state.track == request.track {
             if let Some(s) = &mut state.status {
@@ -512,6 +553,7 @@ fn run(shared: Arc<Shared>, rx: mpsc::Receiver<()>) {
                                 _ => None,
                             };
                             state.status = Some(*status);
+                            state.parked = None;
                             if status.track < request.count {
                                 state.track = order.index(status.track, request.track);
                             }

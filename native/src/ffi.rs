@@ -89,6 +89,11 @@ extern "C" fn qy_play(generation: u32, count: u32, track: u32) {
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn qy_restore(generation: u32, count: u32, track: u32, millis: u32, rate: u32) {
+    Player::global().restore(generation, count, track, millis, rate);
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn qy_command(kind: u32, value: u32) {
     let player = Player::global();
     match kind {
@@ -185,6 +190,11 @@ extern "C" fn qy_snapshot(
             out.output_bits = output.container_bits().into();
             out.output_float = output.encoding().float_bits().is_some().into();
         }
+    }
+    if state.status.is_none()
+        && let Some(parked) = state.parked
+    {
+        out.position_ms = f64::from(parked.millis);
     }
     if let Ok(notice) = player.shared.decoding.notice.lock() {
         out.notice_seq = notice.seq;

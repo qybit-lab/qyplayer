@@ -8,6 +8,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import * as native from 'libqy.so';
 import { NativeStatus } from 'libqy.so';
 import { Library, readDetails, Track, TrackDetails } from './Library';
+import { SavedPlace, store } from './Store';
 
 export enum Command {
   Pause = 0,
@@ -102,9 +103,12 @@ class Playback {
   private taskRetryAt: number = 0;
   private systemMessage: string = '';
   private noticeSeen: number = 0;
+  private placeSavedAt: number = 0;
+  private placeKey: string = '';
 
   init(context: common.UIAbilityContext): void {
     this.context = context;
+    store.init(context);
     this.route.start();
     native.setResolver((generation: number, index: number): number => {
       const track = this.queues.get(generation)?.[index];
@@ -206,6 +210,7 @@ class Playback {
     if (value) { this.route.update(native.snapshot().streamId, true); }
     if (!value) {
       this.command(Command.Visual, 0);
+      this.rememberPlace(native.snapshot(), true);
     }
     this.restartTimer();
   }
@@ -244,7 +249,54 @@ class Playback {
     this.tick();
   }
 
+  /**
+   * Put back the queue and position from the last run, paused. Nothing is
+   * opened until the user presses play.
+   */
+  restore(library: Library, track: Track, place: SavedPlace): void {
+    const index = library.tracks.indexOf(track);
+    if (index < 0 || native.snapshot().running > 0) {
+      return;
+    }
+    native.command(Command.SetMode, place.mode);
+    const generation = ++this.epoch;
+    this.queues.set(generation, library.tracks);
+    const known = place.rate > 0 && place.positionMs > 0;
+    native.restore(generation, library.tracks.length, index,
+      known ? Math.min(4294967295, Math.round(place.positionMs)) : 0, known ? place.rate : 1);
+    this.tick();
+  }
+
+  /** Save where playback is, at most every 5 s unless forced. */
+  private rememberPlace(state: NativeStatus, force: boolean): void {
+    const track = this.track(state);
+    if (track === undefined || (!force && Date.now() - this.placeSavedAt < 5000)) {
+      return;
+    }
+    const place = new SavedPlace();
+    place.uri = track.uri;
+    place.positionMs = Math.round(state.positionMs);
+    place.rate = state.sourceRate;
+    place.mode = state.mode;
+    const key = place.uri + '/' + Math.floor(place.positionMs / 1000) + '/' + place.mode;
+    this.placeSavedAt = Date.now();
+    if (key !== this.placeKey) {
+      this.placeKey = key;
+      store.savePlace(place);
+    }
+  }
+
   command(kind: Command, value: number = 0): void {
+    if (kind === Command.Pause || kind === Command.Stop) {
+      this.rememberPlace(native.snapshot(), true);
+    }
+    if (kind === Command.Resume && this.session === undefined && this.context !== undefined) {
+      // A restored queue starts without the system media session.
+      this.prepareSession().then(() => {
+        this.publishedKey = '';
+        this.tick();
+      }).catch(() => hilog.error(DOMAIN, TAG, 'AVSession initialization failed'));
+    }
     native.command(kind, Math.max(0, Math.min(4294967295, Math.round(value))));
     if (kind !== Command.Visual && this.context !== undefined) {
       this.tick();
@@ -304,6 +356,9 @@ class Playback {
         }
       }
       this.publish(key, state);
+      if (state.playIntent > 0) {
+        this.rememberPlace(state, false);
+      }
     }
     // Keep background playback alive through the drain and renderer handoff.
     this.taskWanted = state.running > 0 && (state.playIntent > 0 || state.focusLost > 0);
@@ -448,6 +503,7 @@ class Playback {
   }
 
   destroy(): void {
+    this.rememberPlace(native.snapshot(), true);
     this.command(Command.Stop);
     this.command(Command.Visual, 0);
     this.taskWanted = false;

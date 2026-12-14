@@ -620,3 +620,28 @@ fn backlog_beyond_a_second_is_kept_when_the_route_reports_that_latency() {
     assert_eq!(heard.offload, 2);
     assert!(heard.queue_low_ms >= 0.0);
 }
+
+#[test]
+fn a_restored_queue_waits_paused_and_resumes_at_the_saved_frame() {
+    let _fixture = Fixture::start();
+    wav(0, 44100, 16);
+    wav(1, 44100, 16);
+    qy_restore(26, 2, 1, 500, 44100);
+    std::thread::sleep(Duration::from_millis(50));
+    let parked = snapshot();
+    assert_eq!(
+        (parked.track, parked.playing, parked.play_intent),
+        (1, 0, 0)
+    );
+    assert_eq!(parked.position_ms, 500.0);
+    assert!(DRIVER.lock().unwrap().streams.is_empty());
+    // Moving the slider before resuming moves the start.
+    qy_command(4, 600);
+    assert_eq!(snapshot().position_ms, 600.0);
+    qy_command(1, 0);
+    pump_until(3000, |s| s.running == 0);
+    let streams = std::mem::take(&mut DRIVER.lock().unwrap().streams);
+    let raw = std::fs::read(test_path(1)).unwrap()[44..].to_vec();
+    assert_eq!(streams.len(), 1);
+    assert!(streams[0].1 == raw[26_460 * 4..]);
+}

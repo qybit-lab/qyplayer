@@ -45,6 +45,8 @@ export class TrackDetails {
 export class Library {
   title: string = '';
   tracks: Track[] = [];
+  /** The authorized folder URI, or '' for individually chosen files. */
+  root: string = '';
 }
 
 function nameOf(uri: string): string {
@@ -80,7 +82,13 @@ export async function chooseFolder(context: common.UIAbilityContext): Promise<Li
   if (selection.length === 0) {
     return undefined;
   }
-  const uri = selection[0];
+  return scanFolder(selection[0]);
+}
+
+const collator: Intl.Collator = new Intl.Collator('zh-Hans-CN', { numeric: true });
+
+/** Lists the music under an authorized folder URI (also used after a restart). */
+export async function scanFolder(uri: string): Promise<Library> {
   const optionsList: ListFileExtOptions = { recursion: true, fileFilter: new MusicFilter() };
   let files: string[];
   try {
@@ -99,6 +107,7 @@ export async function chooseFolder(context: common.UIAbilityContext): Promise<Li
   }
   const library = new Library();
   library.title = nameOf(uri) || '音乐目录';
+  library.root = uri;
   const lyrics = new Map<string, string>();
   for (const item of files) {
     const relative = item.replace(/^\/+/, '');
@@ -115,7 +124,7 @@ export async function chooseFolder(context: common.UIAbilityContext): Promise<Li
   for (const track of library.tracks) {
     track.lyricsUri = lyrics.get(track.relative.slice(0, track.relative.lastIndexOf('.'))) ?? '';
   }
-  library.tracks.sort((a: Track, b: Track) => a.relative.localeCompare(b.relative));
+  library.tracks.sort((a: Track, b: Track) => collator.compare(a.relative, b.relative));
   return library;
 }
 
@@ -143,7 +152,7 @@ export async function chooseFiles(context: common.UIAbilityContext): Promise<Lib
       library.tracks.push(track);
     }
   }
-  library.tracks.sort((a: Track, b: Track) => a.title.localeCompare(b.title));
+  library.tracks.sort((a: Track, b: Track) => collator.compare(a.title, b.title));
   return library;
 }
 

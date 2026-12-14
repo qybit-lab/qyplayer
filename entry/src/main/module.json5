@@ -8,7 +8,10 @@
     "deliveryWithInstall": true,
     "installationFree": false,
     "pages": "$profile:main_pages",
-    "requestPermissions": [{ "name": "ohos.permission.KEEP_BACKGROUND_RUNNING" }],
+    "requestPermissions": [
+      { "name": "ohos.permission.KEEP_BACKGROUND_RUNNING" },
+      { "name": "ohos.permission.FILE_ACCESS_PERSIST" }
+    ],
     "abilities": [
       {
         "name": "EntryAbility",

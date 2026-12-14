@@ -30,6 +30,7 @@ static_assert(QY_SPECTRUM_WINDOW == 512, "the visual window must match the Rust 
 
 extern "C" {
 void qy_play(uint32_t generation, uint32_t count, uint32_t track);
+void qy_restore(uint32_t generation, uint32_t count, uint32_t track, uint32_t millis, uint32_t rate);
 void qy_command(uint32_t kind, uint32_t value);
 void qy_snapshot(QySnapshot *out, char *error, char *diagnostic);
 uint32_t qy_visual(float *pcm);
@@ -180,6 +181,13 @@ napi_value Play(napi_env env, napi_callback_info info)
     return Undefined(env);
 }
 
+napi_value Restore(napi_env env, napi_callback_info info)
+{
+    std::array<uint32_t, 5> args;
+    if (ReadArgs(env, info, args)) { qy_restore(args[0], args[1], args[2], args[3], args[4]); }
+    return Undefined(env);
+}
+
 napi_value Command(napi_env env, napi_callback_info info)
 {
     std::array<uint32_t, 2> args;
@@ -313,6 +321,7 @@ napi_value Init(napi_env env, napi_value exports)
         {"clearResolver", nullptr, ClearResolver, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"leaseFd", nullptr, LeaseFd, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"play", nullptr, Play, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"restore", nullptr, Restore, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"command", nullptr, Command, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"snapshot", nullptr, Snapshot, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"visual", nullptr, Visual, nullptr, nullptr, nullptr, napi_default, nullptr},
