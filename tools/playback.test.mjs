@@ -268,3 +268,26 @@ test('a failed background task request is retried, not recorded as running', asy
   await settle();
   assert.deepEqual(calls, ['start', 'start', 'stop']);
 });
+
+test('NearLink and hearing aids are declared so the route is not reported as an anonymized Bluetooth type', async () => {
+  let name = '';
+  let declared;
+  let notify;
+  const audio = {
+    DeviceType: {SPEAKER:2, BLUETOOTH_SCO:7, BLUETOOTH_A2DP:8, HEARING_AID:30, NEARLINK:31},
+    getAudioManager: () => ({
+      getRoutingManager: () => ({declareDeviceTypesCompatibility: types => { declared = types; }}),
+      getStreamManager: () => ({
+        on: (_, fn) => { notify = fn; }, off: () => {},
+        getCurrentAudioRendererInfoArray: async () => []
+      })
+    })
+  };
+  const route = load('Route',{audio,AppStorage:{setOrCreate: (_, v) => { name=v; }}},'new Route()');
+  route.start();
+  assert.deepEqual(declared, [31, 30]);
+  route.update(5);
+  notify([{streamId: 5, deviceDescriptors: [{deviceType: 31}]}]);
+  assert.equal(name, '星闪音频');
+  route.stop();
+});

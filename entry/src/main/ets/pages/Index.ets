@@ -729,11 +729,12 @@ struct Index {
         }.width('100%').padding({ top: 8, bottom: 8 })
         this.LinkStep(1)
         this.LinkStep(2)
-        if (this.status?.integrity) {
+        // Only a mismatch is worth showing: a match arrives just before the
+        // track ends, and "checking" would otherwise show almost all the time.
+        if (this.status?.integrity === 4) {
           Row({ space: 7 }) {
             Text('FLAC').fontSize(10).fontFamily('monospace').fontColor(DIM)
-            Text(integrityLabel(this.status?.integrity ?? 0)).fontSize(12).layoutWeight(1)
-              .fontColor(this.status?.integrity === 4 ? '#FFAB89' : this.status?.integrity === 3 ? this.tint() : DIM)
+            Text(integrityLabel(this.status?.integrity ?? 0)).fontSize(12).layoutWeight(1).fontColor('#FFAB89')
           }.width('100%').padding({ left: 41, bottom: 5 })
         }
         if (this.status?.mp3Shortfall) {

@@ -85,6 +85,16 @@ export class Route {
 
   start(): void {
     try {
+      // Since API 26.0.0 device types added in API 20 or later are reported
+      // anonymized (NearLink appears as a Bluetooth type such as SCO) unless
+      // the app declares that it recognizes them.
+      audio.getAudioManager().getRoutingManager().declareDeviceTypesCompatibility([
+        audio.DeviceType.NEARLINK, audio.DeviceType.HEARING_AID
+      ]);
+    } catch (_) {
+      // Without the declaration the route label may be a legacy type.
+    }
+    try {
       this.manager = audio.getAudioManager().getStreamManager();
       this.manager.on('audioRendererChange', this.changed);
     } catch (_) {
