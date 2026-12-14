@@ -8,7 +8,8 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import * as native from 'libqy.so';
 import { NativeStatus } from 'libqy.so';
 import { Library, readDetails, Track, TrackDetails } from './Library';
-import { SavedPlace, store } from './Store';
+import { RestoredLibrary, SavedPlace, store } from './Store';
+import { widget } from './Widget';
 import { currentLine } from './Lyrics';
 
 export enum Command {
@@ -107,10 +108,16 @@ class Playback {
   private placeSavedAt: number = 0;
   private placeKey: string = '';
   private lyricShown: string = '';
+  private restored?: Promise<RestoredLibrary | undefined>;
 
+  /** Idempotent: a card button can start the app in the background before its window. */
   init(context: common.UIAbilityContext): void {
+    if (this.context !== undefined) {
+      return;
+    }
     this.context = context;
     store.init(context);
+    widget.init(context.filesDir);
     this.route.start();
     native.setResolver((generation: number, index: number): number => {
       const track = this.queues.get(generation)?.[index];
@@ -278,6 +285,45 @@ class Playback {
     this.tick();
   }
 
+  /**
+   * The library from the last run, with the queue put back paused where it
+   * stopped. Runs once; the page and the card buttons share the result.
+   */
+  restoreLast(): Promise<RestoredLibrary | undefined> {
+    if (this.restored === undefined) {
+      this.restored = this.loadLast();
+    }
+    return this.restored;
+  }
+
+  private async loadLast(): Promise<RestoredLibrary | undefined> {
+    const restored = await store.restoreLibrary();
+    if (restored !== undefined && restored.usable && restored.library.tracks.length > 0) {
+      const place = await store.loadPlace();
+      const track = place !== undefined ?
+        restored.library.tracks.find((t: Track) => t.uri === place.uri) : undefined;
+      if (place !== undefined && track !== undefined) {
+        this.restore(restored.library, track, place);
+      }
+    }
+    return restored;
+  }
+
+  /** A home screen card button. Before anything was played, resume the last queue. */
+  async fromCard(method: string): Promise<void> {
+    if (native.snapshot().running === 0) {
+      await this.restoreLast();
+    }
+    const state = native.snapshot();
+    if (method === 'toggle') {
+      this.command(state.playIntent > 0 ? Command.Pause : Command.Resume);
+    } else if (method === 'next') {
+      this.command(Command.Next);
+    } else if (method === 'previous') {
+      this.command(Command.Previous);
+    }
+  }
+
   /** Save where playback is, at most every 5 s unless forced. */
   private rememberPlace(state: NativeStatus, force: boolean): void {
     const track = this.track(state);
@@ -370,6 +416,10 @@ class Playback {
         }
       }
       this.publish(key, state);
+      const shown = this.details;
+      if (shown !== undefined) {
+        widget.show(shown.title, shown.artist || shown.album, state.playIntent > 0, shown.cover);
+      }
       if (state.playIntent > 0) {
         this.rememberPlace(state, false);
       }

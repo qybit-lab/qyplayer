@@ -25,6 +25,16 @@
         "backgroundModes": ["audioPlayback"],
         "skills": [{ "entities": ["entity.system.home"], "actions": ["ohos.want.action.home"] }]
       }
+    ],
+    "extensionAbilities": [
+      {
+        "name": "EntryFormAbility",
+        "srcEntry": "./ets/entryformability/EntryFormAbility.ets",
+        "label": "$string:form_ability_label",
+        "description": "$string:form_ability_description",
+        "type": "form",
+        "metadata": [{ "name": "ohos.extension.form", "resource": "$profile:form_config" }]
+      }
     ]
   }
 }
