@@ -1,7 +1,8 @@
 use std::fs::File;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, mpsc};
+use std::time::Duration;
 
 use qy_codec_auto::profile::DESKTOP;
 use qy_player::{
@@ -26,10 +27,64 @@ struct Request {
     paused: bool,
 }
 
+/// (generation, track index) and, once resolved, the result.
+type Prefetched = ((u32, u32), Option<io::Result<File>>);
+
+/// The next track's descriptor, requested from ArkTS while the current track
+/// plays, so that a busy UI thread cannot delay or fail a track boundary.
+#[derive(Default)]
+struct Prefetch {
+    slot: Mutex<Option<Prefetched>>,
+    ready: Condvar,
+}
+
+impl Prefetch {
+    fn start(self: &Arc<Self>, key: (u32, u32)) {
+        if let Ok(mut slot) = self.slot.lock() {
+            *slot = Some((key, None));
+        }
+        let this = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("qy-prefetch".into())
+            .spawn(move || {
+                let result = ffi::open_track(key.0, key.1);
+                if let Ok(mut slot) = this.slot.lock()
+                    && matches!(&*slot, Some((k, None)) if *k == key)
+                {
+                    *slot = Some((key, Some(result)));
+                }
+                this.ready.notify_all();
+            });
+        if spawned.is_err()
+            && let Ok(mut slot) = self.slot.lock()
+        {
+            *slot = None;
+        }
+    }
+
+    /// The prefetched file for `key`, waiting for a request still in flight.
+    fn take(&self, key: (u32, u32)) -> Option<File> {
+        let slot = self.slot.lock().ok()?;
+        let (mut slot, _) = self
+            .ready
+            .wait_timeout_while(
+                slot,
+                Duration::from_secs(5),
+                |s| matches!(s, Some((k, None)) if *k == key),
+            )
+            .ok()?;
+        match slot.take() {
+            Some((k, Some(Ok(file)))) if k == key => Some(file),
+            _ => None,
+        }
+    }
+}
+
 struct Source {
     request: Request,
     order: Order,
     decoding: Arc<DecodedTracks>,
+    prefetch: Arc<Prefetch>,
 }
 
 impl TrackSource for Source {
@@ -46,7 +101,15 @@ impl TrackSource for Source {
     fn open(&mut self, track: u32) -> io::Result<File> {
         let index = self.order.index(track, self.request.track);
         self.decoding.current.store(index, Relaxed);
-        let file = ffi::open_track(self.request.generation, index)?;
+        let generation = self.request.generation;
+        let file = match self.prefetch.take((generation, index)) {
+            Some(file) => file,
+            None => ffi::open_track(generation, index)?,
+        };
+        if track + 1 < self.count() {
+            let next = self.order.index(track + 1, self.request.track);
+            self.prefetch.start((generation, next));
+        }
         let facts = TrackFacts::inspect(&file);
         if let Ok(mut all) = self.decoding.facts.lock() {
             all.insert(index, facts);
@@ -356,6 +419,7 @@ fn run(shared: Arc<Shared>, rx: mpsc::Receiver<()>) {
                 request,
                 order: order.clone(),
                 decoding: decoding.clone(),
+                prefetch: Arc::default(),
             };
             let first = order.slot(request.track);
             // On a mode change reposition before the first decode, so the

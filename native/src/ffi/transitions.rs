@@ -106,8 +106,12 @@ extern "C" fn signal() {
     NOTICE.notify_one();
 }
 
+static RESOLVED: Mutex<Vec<(u32, Option<String>)>> = Mutex::new(Vec::new());
+
 #[unsafe(export_name = "qy_resolve_fd")]
 extern "C" fn resolve(_generation: u32, track: u32) -> i32 {
+    let thread = std::thread::current().name().map(str::to_owned);
+    RESOLVED.lock().unwrap().push((track, thread));
     File::open(test_path(track)).map_or(-1, IntoRawFd::into_raw_fd)
 }
 
@@ -486,4 +490,25 @@ fn ui_clock_subtracts_audio_still_in_system_buffers() {
     DRIVER.lock().unwrap().stale_clock = true;
     std::thread::sleep(Duration::from_millis(60));
     assert_eq!(Player::global().shared.backlog.load(Relaxed), 11_025);
+}
+
+#[test]
+fn following_tracks_are_opened_ahead_by_the_prefetch_thread() {
+    let _fixture = Fixture::start();
+    for track in 0..3 {
+        wav(track, 44100, 16);
+    }
+    RESOLVED.lock().unwrap().clear();
+    qy_play(21, 3, 0);
+    pump_until(3000, |s| s.running == 0);
+    let resolved = std::mem::take(&mut *RESOLVED.lock().unwrap());
+    let tracks: Vec<_> = resolved.iter().map(|(t, _)| *t).collect();
+    // Each track is resolved once; the later ones ahead of time.
+    assert_eq!(tracks, [0, 1, 2]);
+    assert_ne!(resolved[0].1.as_deref(), Some("qy-prefetch"));
+    assert!(
+        resolved[1..]
+            .iter()
+            .all(|(_, t)| t.as_deref() == Some("qy-prefetch"))
+    );
 }
