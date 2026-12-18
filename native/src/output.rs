@@ -644,6 +644,15 @@ pub(crate) mod tests {
     use qy_pcm_format::pack::Pcm;
     use qy_pcm_format::ring::{FrameProducer, frame_ring, reconfigure_for};
 
+    /// # Safety
+    /// The host driver must hold the live renderer's serial callback lock.
+    #[cfg(not(target_env = "ohos"))]
+    pub(crate) unsafe fn available_frames(cookie: *const c_void) -> usize {
+        let callback = unsafe { &*cookie.cast::<Callback>() };
+        let data = unsafe { &*callback.data.get() };
+        data.as_ref().unwrap().consumer.available_frames()
+    }
+
     fn setup(format: &DeviceFormat) -> (FrameProducer, Callback, Arc<RenderControl>) {
         let (mut producer, mut consumer) = frame_ring(4096);
         reconfigure_for(&mut producer, &mut consumer, format, 1, 1).unwrap();

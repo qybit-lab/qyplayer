@@ -7,6 +7,7 @@ use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
 mod p0;
+mod p1;
 
 static SERIAL: Mutex<()> = Mutex::new(());
 #[derive(Default)]

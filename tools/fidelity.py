@@ -19,6 +19,8 @@ if __name__ == "__main__" and os.name == "nt":
 
 import numpy as np
 
+import fidelity_p1 as p1
+
 ROOT = Path(__file__).resolve().parents[1]
 REPORT = ROOT / "build/fidelity"
 CACHE = ROOT / "build/fidelity-inputs"
@@ -217,7 +219,7 @@ def measure_mp3(name, rate, reference, output, bands):
     return delta, residual
 
 
-def verify_case(binary, work, case, tones, bands):
+def verify_case(binary, work, case, tones, bands, music):
     name, path, rate, bits, known = case
     mp3 = path.suffix == ".mp3"
     encoded = path.read_bytes()
@@ -247,6 +249,8 @@ def verify_case(binary, work, case, tones, bands):
             if name == "signal-flac" and bits == 24 and width == 4:
                 tones.extend(measure_tones(rate, ref, out))
             delta, residual = 0, -math.inf
+        if mp3 or (name in ("piano-flac", "bass-flac") and width*8 == bits):
+            music.extend(p1.music_metrics(name, rate, ref, out))
         yield dict(fixture=name, rate_hz=rate, source_bits=bits, output=fmt, frames=len(ref)//8,
                    source_sha256=sha(encoded), reference_sha256=sha(ref), decoder_sha256=sha(dec),
                    callback_sha256=sha(out), raw_callback_sha256=sha(raw),
@@ -255,25 +259,32 @@ def verify_case(binary, work, case, tones, bands):
 
 def main():
     REPORT.mkdir(parents=True, exist_ok=True)
-    files = ("results.csv", "frequencies.csv", "mp3-bass.csv", "p0.csv")
+    files = ("results.csv", "frequencies.csv", "mp3-bass.csv", "p0.csv",
+             "endurance.csv", "peaks.csv", "stereo-bass.csv")
     for name in files:
         (REPORT / name).unlink(missing_ok=True)
     recordings()
     binary = native_tests()
-    results, tones, bands = [], [], []
+    results, tones, bands, music = [], [], [], []
     with tempfile.TemporaryDirectory(prefix="qy-fidelity-") as directory:
         work = Path(directory)
+        endurance = p1.endurance(binary, work)
+        peaks = p1.peak_cases(binary, work, ffmpeg, capture)
+        p1.check_stereo_meter()
         for case in fixtures(work):
-            results.extend(verify_case(binary, work, case, tones, bands))
+            results.extend(verify_case(binary, work, case, tones, bands, music))
+    p1.check_music_matrix(music)
     counts = (len(results), len(tones), len(bands))
     require(counts == (52, 52, 24), f"incomplete test matrix: {counts}")
     p0 = [dict(test=name, status="passed") for name in P0]
-    for name, rows in zip(files, (results, tones, bands, p0)):
+    reports = (results, tones, bands, p0, endurance, peaks, music)
+    require(tuple(map(len, reports[-3:])) == (60, 6, 24), "incomplete P1 reports")
+    for name, rows in zip(files, reports, strict=True):
         with (REPORT / name).open("w", newline="", encoding="utf-8") as f:
             writer = csv.DictWriter(f, fieldnames=list(rows[0]))
             writer.writeheader()
             writer.writerows(rows)
-    print(f"Passed 3 P0, 48 lossless, 4 MP3, 52 tone and 24 MP3 band checks. Reports: {REPORT}")
+    print(f"Passed 3 P0, 3 P1, 48 lossless, 4 MP3, 52 tone and 24 MP3 band checks. Reports: {REPORT}")
 
 
 if __name__ == "__main__":
