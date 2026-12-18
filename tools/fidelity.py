@@ -28,9 +28,9 @@ BANDS = [(20, 80), (80, 160), (160, 250)]
 CAPTURE = "ffi::transitions::capture_fidelity_pcm"
 # Download only for testing. See docs/fidelity.md for source and attribution.
 RECORDINGS = {
-    "piano.wav": (
-        "https://www.kozco.com/tech/piano2.wav",
-        "bf4fe635f767004ddf49f19b9ac4f49e1ed3bd86fd840cefa127d32297dad9ba",
+    "piano.ogg": (
+        "https://librosa.org/data/audio/442789__lena-orsa__happy-music-pistachio-ice-cream-ragtime.hq.ogg",
+        "1cc83b775e640a8dd409da9e29f5b5e0124bc5ec9bb4fda975919d31d1d893b8",
     ),
     "bass.ogg": (
         "https://librosa.org/data/audio/admiralbob77_-_Choice_-_Drum-bass.hq.ogg",
@@ -57,7 +57,9 @@ def recordings():
         else:
             with urllib.request.urlopen(url, timeout=30) as response:
                 data = response.read(4 * 1024 * 1024)
-        require(sha(data) == expected, f"SHA-256 mismatch for {path} ({url})")
+        digest = sha(data)
+        require(digest == expected, f"SHA-256 mismatch for {path} ({url}): "
+                f"got {digest} ({len(data)} bytes), expected {expected}")
         if not path.exists():
             path.write_bytes(data)
 
@@ -107,7 +109,10 @@ def fixtures(work):
                        "-c:a", *codec, path, data=raw)
                 yield "signal-" + ext, path, rate, bits, raw
 
-    piano = CACHE / "piano.wav"
+    # Prepare the 48 kHz fixture before defining its reference PCM.
+    piano = work / "piano.wav"
+    ffmpeg("-i", CACHE / "piano.ogg", "-af", "aresample=48000,atrim=end_sample=302712",
+           "-c:a", "pcm_s16le", piano)
     original = ffmpeg("-i", piano, "-f", "s32le", "-")
     yield "piano-wav", piano, 48000, 16, original
     ffmpeg("-i", piano, "-c:a", "flac", work / "piano.flac")
@@ -240,8 +245,8 @@ def main():
     files = ("results.csv", "frequencies.csv", "mp3-bass.csv")
     for name in files:
         (REPORT / name).unlink(missing_ok=True)
-    binary = native_tests()
     recordings()
+    binary = native_tests()
     results, tones, bands = [], [], []
     with tempfile.TemporaryDirectory(prefix="qy-fidelity-") as directory:
         work = Path(directory)

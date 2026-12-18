@@ -9,12 +9,17 @@ python3 tools/fidelity.py
 
 完整源码工程的 DevEco Release 原生构建会调用第二条命令。生成带预编译库的试装包时，`tools/phone_project.py` 也会重新跑保真测试，在通过前不会打开目标 ZIP 写入。切换分支或复用构建目录时，先从当前源码清理重建 HAP，避免旧的二进制残留。日常 Debug 运行和用户下载预编译工程后的签名安装保持原流程。
 
+## 与应用隔离
+
+保真检查只在开发电脑或 CI 上运行。Cargo 为主机单独编译测试程序，Rust 测试模块由 `#[cfg(test)]` 隔离，模拟输出驱动另排除 OHOS 目标。CMake 只检查主机命令的退出状态，手机库由独立的 OHOS 构建生成。测试脚本、主机程序、参考音频和 CSV 均不进入 HAP 或预编译工程 ZIP。应用启动、播放和后台运行时不执行这套检查，也不需要联网下载素材。
+
 ## 环境与素材
 
 - 建议 Linux 主机、稳定版 Rust（最低 1.88）、Python 3.12、NumPy、支持 libmp3lame 的 FFmpeg 和 Node.js 24。Python 依赖可用 `python3 -m pip install numpy==2.3.5` 安装。DevEco 构建进程也需能查到这些主机工具。
 - Rust 测试使用 Unix 文件描述符。在 Windows 上，入口会通过 WSL 运行保真检查，需在 WSL 中另备 Rust、Python、NumPy 和 FFmpeg。Windows 和 macOS 尚未验证。
-- 首次检查会按 Cargo.lock 拉取依赖并下载两份测试素材，保存在 `build/fidelity-inputs/`。每次都核对 SHA-256。离线环境可以预置相同内容的 `piano.wav` 和 `bass.ogg`。缺失、损坏或无法下载会导致检查失败。构建清理可能移除缓存。
-- 钢琴使用 [Kozco piano2.wav](https://www.kozco.com/tech/piano2.wav)。鼓贝斯来自 Admiral Bob feat. Snowflake 的 [Choice](https://librosa.org/data/audio/admiralbob77_-_Choice_-_Drum-bass.txt)，Brian McFee 截取并处理，见链接内的署名及许可。将这段 Ogg 转为 FLAC 后，仅评估该 FLAC 在播放器内的传递。录音及测试工具均不打入应用。
+- 首次检查会按 Cargo.lock 拉取依赖并下载两份测试素材，保存在 `build/fidelity-inputs/`。每次都核对 SHA-256。离线环境可以预置相同内容的 `piano.ogg` 和 `bass.ogg`。缺失、损坏或无法下载会导致检查失败。构建清理可能移除缓存。
+- 测试素材取自 librosa 的音频库，使用其[公开校验值](https://github.com/librosa/librosa/blob/main/librosa/util/example_data/registry.txt)。钢琴为 Lena Orsa 的 [Pistachio Ice Cream Ragtime](https://librosa.org/data/audio/442789__lena-orsa__happy-music-pistachio-ice-cream-ragtime.txt)。鼓贝斯为 Admiral Bob feat. Snowflake 的 [Choice](https://librosa.org/data/audio/admiralbob77_-_Choice_-_Drum-bass.txt)，由 Brian McFee 截取并处理。两段素材均有非商业许可限制，详见各自署名链接。录音及测试工具均不打入应用。
+- 仅在制备测试输入时，将钢琴片段转为 48 kHz、16 位、302712 帧的立体声 WAV 并生成对应 FLAC，将鼓贝斯转为 44.1 kHz、24 位 FLAC。音乐样本的无损比较从制备好的 WAV 或 FLAC 开始。合成信号另有直接生成的原始 PCM 作为基准。
 
 ## 通过条件
 
