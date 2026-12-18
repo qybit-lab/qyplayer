@@ -1,0 +1,40 @@
+name: Audio fidelity
+on:
+  push:
+  pull_request:
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fidelity:
+    name: PCM fidelity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install host test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          python -m pip install numpy==2.3.5
+          rustup default stable
+      - name: Test playback coordinator
+        run: node --test tools/playback.test.mjs
+      - name: Run release tests and verify decoder and callback PCM
+        run: python tools/fidelity.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fidelity-${{ github.sha }}
+          path: build/fidelity/*.csv
+          if-no-files-found: error
