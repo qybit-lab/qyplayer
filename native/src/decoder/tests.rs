@@ -48,7 +48,11 @@ fn encode(samples: &[i32], rate: u32, bits: u8, codec: &str, extension: &str) ->
     file
 }
 
-fn decode(decoder: &mut FormatsDecoder, input: &[u8], step: usize) -> (SourceFormat, Vec<i32>) {
+pub(crate) fn decode(
+    decoder: &mut FormatsDecoder,
+    input: &[u8],
+    step: usize,
+) -> (SourceFormat, Vec<i32>) {
     decoder.reset();
     let mut read = 0;
     let mut start = 0;

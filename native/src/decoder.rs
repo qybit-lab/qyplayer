@@ -356,4 +356,4 @@ pub(crate) fn sample_as_float(word: i32, format: SourceFormat) -> f32 {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

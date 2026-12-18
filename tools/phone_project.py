@@ -1,5 +1,6 @@
 """Prepare a DevEco project with only the native binaries of a verified debug HAP."""
 import json
+import subprocess
 import sys
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -46,6 +47,8 @@ def package(target):
     module = {"apiType": "stageMode", "targets": [{"name": "default"}]}
     with ZipFile(HAP) as hap:
         verify(hap)
+        # Never ship a project based on a previous checkout's test report.
+        subprocess.run([sys.executable, ROOT / "tools/fidelity.py"], cwd=ROOT, check=True)
         with ZipFile(target, "w", compression=ZIP_DEFLATED) as out:
             # Extracting into a folder named after the archive must yield the project root.
             out.writestr("build-profile.json5", json.dumps(profile, indent=2) + "\n")

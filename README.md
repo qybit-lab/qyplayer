@@ -55,20 +55,20 @@ python3 tools/phone_project.py QyBit-DevEco.zip
 
 ## 验证
 
-主机测试需要 Node.js 24，以及支持 libmp3lame 的 FFmpeg 来生成已知样本。播放器运行时无需这两项工具。
+**每个版本必须通过[数字保真发布检查](docs/fidelity.md)。** 源码 Release 构建和试装 ZIP 打包都会自动执行保真检查，失败即中止。主机需要 Rust、Python 3.12、NumPy、支持 libmp3lame 的 FFmpeg 和 Node.js 24。首次需联网取得固定校验值的参考录音。日常 Debug 运行和预编译工程签名安装无需这套测试工具。
 
 ```sh
 node --test tools/playback.test.mjs
 cargo fmt --manifest-path native/Cargo.toml -- --check
 cargo clippy --locked --manifest-path native/Cargo.toml --features ohos --all-targets -- -D warnings
-cargo test --locked --manifest-path native/Cargo.toml --features ohos
+python3 tools/fidelity.py
 cargo build --locked --manifest-path native/Cargo.toml --features ohos --release --target aarch64-unknown-linux-ohos
 ```
 
 | 项目 | 当前状态 |
 | --- | --- |
-| 16 位／44.1 kHz FLAC，24 位／48、96、192 kHz FLAC，24 位 WAV | 主机端逐样本和尾帧一致，11 种输入与输出容器组合的应用写回调字节与参考一致 |
-| MP3 | 主机端验证 ID3 跳过、立体声、时长及 LAME 填充裁剪 |
+| 16/24 位 FLAC 与 WAV，44.1、48、96、192 kHz | 48 组无损输出与参考逐样本一致，另有五种打包组合的全取值测试 |
+| MP3 | 同源参考解码、电平、相对残差、低频分带和浮点写入检查 |
 | 24 位 OHAudio PCM 打包 | 主机端用独立参考字节检查 S24LE、S32LE、符号和声道顺序 |
 | 回调 | 主机端验证暂停、欠载、EOF 最后短包及有效帧计数 |
 | 切歌事件 | 主机模拟输出，验证 WAV、FLAC、MP3 连播和重建播放流，覆盖不可读文件、时间戳缺失、随机换轮及暂停切模式 |

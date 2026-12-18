@@ -22,6 +22,19 @@ add_custom_command(
 )
 add_custom_target(qy_rust DEPENDS "${RUST_LIB}")
 
+# Gate source releases on the host before generating the distributable library.
+# Debug runs on a phone must not pull in the host-only test toolchain.
+if(CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo|MinSizeRel)$")
+    find_program(HOST_PYTHON NAMES python3 python REQUIRED NO_CMAKE_FIND_ROOT_PATH)
+    add_custom_target(qy_fidelity
+        COMMAND "${HOST_PYTHON}" tools/fidelity.py
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../../../.."
+        COMMENT "Verifying PCM fidelity on the host"
+        VERBATIM
+    )
+    add_dependencies(qy_rust qy_fidelity)
+endif()
+
 set(CMAKE_C_STANDARD 11)
 add_library(qy SHARED module.cpp audio.c)
 add_dependencies(qy qy_rust)

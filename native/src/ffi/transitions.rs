@@ -615,7 +615,9 @@ fn a_lossless_container_the_system_plays_directly_is_preferred() {
 #[test]
 fn backlog_beyond_a_second_is_kept_when_the_route_reports_that_latency() {
     let _fixture = Fixture::start();
-    wav_seconds(0, 44100, 16, 3);
+    // A short fixture can reach EOF before the first pull in release builds.
+    // Exceed the queue capacity so the low-water mark has eligible pulls.
+    wav_seconds(0, 44100, 16, 30);
     {
         let mut d = DRIVER.lock().unwrap();
         d.lag = 66_150;
@@ -690,4 +692,52 @@ fn device_change_refreshes_support_without_reopening_the_stream() {
     assert_eq!(switched.output_bits, 16);
     assert_eq!(switched.playing, 1);
     assert_eq!(DRIVER.lock().unwrap().streams.len(), 1);
+}
+
+// External fixture driver: invoked once per case by tools/fidelity.py. Each
+// fresh process isolates the global player, track history and error counters.
+#[test]
+#[ignore = "needs the input and output paths supplied by tools/fidelity.py"]
+fn capture_fidelity_pcm() {
+    use crate::decoder::{FormatsDecoder, tests::decode};
+    use std::{env, fs};
+
+    let _fixture = Fixture::start();
+    let input = fs::read("input").unwrap();
+    let rate = env::var("QY_RATE").unwrap().parse::<u32>().unwrap();
+    let bits = env::var("QY_BITS").unwrap().parse::<u8>().unwrap();
+    let sample = env::var("QY_FORMAT").unwrap().parse::<u32>().unwrap();
+    let width = [0, 16, 24, 32, 32][sample as usize];
+
+    let (mut decoder, _) = FormatsDecoder::new().unwrap();
+    let (source, words) = decode(&mut decoder, &input, 1009);
+    assert_eq!(
+        (source.sample_rate(), source.bits(), source.channels()),
+        (rate, bits, 2)
+    );
+    assert_eq!(source.is_lossy(), sample == 4);
+    let decoded: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    fs::write("decoded", decoded).unwrap();
+
+    fs::write(test_path(0), input).unwrap();
+    DRIVER.lock().unwrap().direct_only = sample as i32;
+    qy_command(7, 1); // Exercise the visualization tap during playback.
+    qy_play(82, 1, 0);
+    let active = pump_until(5000, |s| s.read_rate > 0 && s.playing > 0);
+    assert_eq!(
+        (active.source_rate, active.output_rate, active.read_rate),
+        (rate, rate, rate)
+    );
+    assert_eq!((active.read_channels, active.read_sample), (2, sample));
+    assert_eq!(active.source_bits, u32::from(bits));
+    assert_eq!(
+        (active.output_bits, active.output_float),
+        (width, u32::from(sample == 4))
+    );
+    let done = pump_until(30000, |s| s.running == 0);
+    assert_eq!((done.skipped, done.notice_seq), (0, 0));
+    let streams = std::mem::take(&mut DRIVER.lock().unwrap().streams);
+    assert_eq!(streams.len(), 1);
+    assert_eq!(streams[0].0 as u32, rate);
+    fs::write("rendered", &streams[0].1).unwrap();
 }

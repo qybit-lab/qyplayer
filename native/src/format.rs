@@ -47,4 +47,48 @@ mod tests {
             assert_eq!(packed, [0, 0x56, 0x34, 0x12, 0, 0, 0, 0x80]);
         }
     }
+
+    #[test]
+    fn every_integer_sample_survives_all_lossless_containers() {
+        for bits in [16u8, 24] {
+            let source = SourceFormat::new(44_100, 2, bits).unwrap();
+            let formats: Vec<_> = candidates(source).collect();
+            let widths: Vec<_> = formats.iter().map(|f| f.container_bits()).collect();
+            assert_eq!(
+                widths,
+                if bits == 16 {
+                    vec![16, 24, 32]
+                } else {
+                    vec![24, 32]
+                }
+            );
+
+            // Exhaust the signed domain in stereo chunks, including both endpoints.
+            let limit = 1i32 << (bits - 1);
+            let mut packed = vec![0; 8192 * 4];
+            for base in (-limit..limit).step_by(8192) {
+                let samples: Vec<_> = (base..base + 8192).collect();
+                let pcm = Pcm::exact(&samples, source).unwrap();
+                for format in &formats {
+                    let width = usize::from(format.container_bits() / 8);
+                    let buffer = &mut packed[..samples.len() * width];
+                    assert_eq!(pack(&pcm, format, buffer).unwrap(), samples.len() / 2);
+                    // Independently sign-extend the callback representation.
+                    let scale = 1i64 << (format.container_bits() - bits);
+                    for (&x, bytes) in samples.iter().zip(buffer.chunks_exact(width)) {
+                        let sign = if bytes[width - 1] & 128 == 0 {
+                            0i64
+                        } else {
+                            -1
+                        };
+                        let word = bytes
+                            .iter()
+                            .rev()
+                            .fold(sign, |n, &b| n * 256 + i64::from(b));
+                        assert_eq!(word, i64::from(x) * scale, "{bits}-bit {x} to {format:?}");
+                    }
+                }
+            }
+        }
+    }
 }

@@ -712,6 +712,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn only_complete_pulls_before_eof_measure_queue_headroom() {
+        let src = SourceFormat::new(44_100, 2, 16).unwrap();
+        let (mut producer, callback, ctl) = setup(&candidates(src).next().unwrap());
+        let cookie = (&callback as *const Callback).cast();
+        let mut buffer = [0u8; 8];
+        let mut pull = || qy_oh_write(cookie, buffer.as_mut_ptr(), 8);
+        producer.push_frames(&[0; 4]).unwrap();
+        assert_eq!(pull(), 4);
+        assert_eq!(callback.queue_low.load(Relaxed), u64::MAX);
+
+        producer.push_frames(&[0; 24]).unwrap();
+        assert_eq!(pull(), 8);
+        assert_eq!(callback.queue_low.load(Relaxed), 4);
+        assert_eq!(pull(), 8);
+        assert_eq!(callback.queue_low.load(Relaxed), 2);
+        ctl.eof.store(true, Release);
+        assert_eq!(pull(), 8);
+        assert_eq!(callback.queue_low.load(Relaxed), 2);
+    }
+
+    #[test]
     fn write_callback_counts_missing_audio_and_submits_the_eof_tail_once() {
         let src = SourceFormat::new(48_000, 2, 24).unwrap();
         let (mut producer, callback, ctl) = setup(&candidates(src).next().unwrap());
