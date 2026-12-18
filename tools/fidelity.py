@@ -25,6 +25,11 @@ CACHE = ROOT / "build/fidelity-inputs"
 RATES = (44100, 48000, 96000, 192000)
 TONES = [20, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 1000, 12000]
 BANDS = [(20, 80), (80, 160), (160, 250)]
+P0 = (
+    "pause_resume_and_seek_exact_pcm",
+    "cpu_load_and_stalled_reads_exact_pcm",
+    "mixed_rate_sequence_exact_pcm",
+)
 CAPTURE = "ffi::transitions::capture_fidelity_pcm"
 # Download only for testing. See docs/fidelity.md for source and attribution.
 RECORDINGS = {
@@ -72,7 +77,15 @@ def native_tests():
     ], cwd=ROOT, text=True)
     binary, = (row["executable"] for row in map(json.loads, build.splitlines())
                if row.get("executable") and row["target"]["name"] == "qy_harmony")
-    subprocess.run([binary], check=True)
+    # Fail closed if a required case is removed, filtered out or marked ignored.
+    run = subprocess.run([binary, "--format", "pretty", "--color", "never"],
+                         stdout=subprocess.PIPE, text=True, timeout=180)
+    print(run.stdout, end="", flush=True)
+    run.check_returncode()
+    passed = set(run.stdout.splitlines())
+    for test in P0:
+        require(f"test ffi::transitions::p0::{test} ... ok" in passed,
+                f"Missing successful P0 test: {test}")
     return binary
 
 
@@ -242,7 +255,7 @@ def verify_case(binary, work, case, tones, bands):
 
 def main():
     REPORT.mkdir(parents=True, exist_ok=True)
-    files = ("results.csv", "frequencies.csv", "mp3-bass.csv")
+    files = ("results.csv", "frequencies.csv", "mp3-bass.csv", "p0.csv")
     for name in files:
         (REPORT / name).unlink(missing_ok=True)
     recordings()
@@ -254,12 +267,13 @@ def main():
             results.extend(verify_case(binary, work, case, tones, bands))
     counts = (len(results), len(tones), len(bands))
     require(counts == (52, 52, 24), f"incomplete test matrix: {counts}")
-    for name, rows in zip(files, (results, tones, bands)):
+    p0 = [dict(test=name, status="passed") for name in P0]
+    for name, rows in zip(files, (results, tones, bands, p0)):
         with (REPORT / name).open("w", newline="", encoding="utf-8") as f:
             writer = csv.DictWriter(f, fieldnames=list(rows[0]))
             writer.writeheader()
             writer.writerows(rows)
-    print(f"Passed 48 lossless, 4 MP3, 52 tone and 24 MP3 band checks. Reports: {REPORT}")
+    print(f"Passed 3 P0, 48 lossless, 4 MP3, 52 tone and 24 MP3 band checks. Reports: {REPORT}")
 
 
 if __name__ == "__main__":

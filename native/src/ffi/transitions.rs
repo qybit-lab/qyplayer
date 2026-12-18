@@ -6,6 +6,8 @@ use std::os::fd::IntoRawFd;
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
+mod p0;
+
 static SERIAL: Mutex<()> = Mutex::new(());
 #[derive(Default)]
 struct Driver {
@@ -79,21 +81,30 @@ fn pump_until(limit_ms: u64, mut condition: impl FnMut(&Snapshot) -> bool) -> Sn
             let mut d = DRIVER.lock().unwrap();
             if d.running {
                 let per_pull = if d.realtime { 250 } else { 25 };
-                let size = (d.rate as usize / per_pull) * d.stride;
-                let got = crate::output::qy_oh_write(
-                    d.cookie as *const c_void,
-                    bytes.as_mut_ptr(),
-                    size as i32,
-                ) as usize;
-                d.position += (got / d.stride) as i64;
-                d.streams
-                    .last_mut()
-                    .unwrap()
-                    .1
-                    .extend_from_slice(&bytes[..got]);
+                let frames = d.rate as usize / per_pull;
+                d.pull(&mut bytes, frames);
             }
         }
         std::thread::sleep(Duration::from_millis(4));
+    }
+}
+
+impl Driver {
+    fn pull(&mut self, bytes: &mut [u8], frames: usize) {
+        let size = frames * self.stride;
+        assert!(size <= bytes.len());
+        let got = crate::output::qy_oh_write(
+            self.cookie as *const c_void,
+            bytes.as_mut_ptr(),
+            size as i32,
+        ) as usize;
+        assert!(got <= size && got.is_multiple_of(self.stride));
+        self.position += (got / self.stride) as i64;
+        self.streams
+            .last_mut()
+            .unwrap()
+            .1
+            .extend_from_slice(&bytes[..got]);
     }
 }
 

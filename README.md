@@ -55,7 +55,7 @@ python3 tools/phone_project.py QyBit-DevEco.zip
 
 ## 验证
 
-**每个版本必须通过[数字保真发布检查](docs/fidelity.md)。** 源码 Release 构建和试装 ZIP 打包都会自动执行保真检查，失败即中止。主机需要 Rust、Python 3.12、NumPy、支持 libmp3lame 的 FFmpeg 和 Node.js 24。首次需联网取得固定校验值的参考录音。日常 Debug 运行和预编译工程签名安装无需这套测试工具。
+**每个版本必须通过[数字保真发布检查](docs/fidelity.md)。** 源码 Release 构建、试装 ZIP 打包和 GitHub CI 都会运行保真检查。暂停恢复与跳转、CPU 负载与读取停顿、跨采样率连续切歌三项 P0 测试必须全部通过，缺少任一项即中止。测试只在主机上运行，不打入应用。主机需要 Rust、Python 3.12、NumPy、支持 libmp3lame 的 FFmpeg 和 Node.js 24。首次需联网取得固定校验值的参考录音。日常 Debug 运行和预编译工程签名安装无需这套测试工具。
 
 ```sh
 node --test tools/playback.test.mjs
