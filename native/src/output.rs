@@ -106,6 +106,7 @@ struct Callback {
     /// The output device went away. Feed nothing until the pause is applied,
     /// so that music does not continue on the phone speaker.
     device_lost: AtomicBool,
+    route_changed: AtomicBool,
     last_media_frame: AtomicU64,
     packets: AtomicU64,
     queued: AtomicU64,
@@ -142,9 +143,8 @@ fn support_code(answer: i32) -> u32 {
     }
 }
 
-/// The lossless candidates, with the first one the system can play without its
-/// mixer moved to the front. Every candidate keeps each sample exactly (`pack`
-/// only pads a wider container), so this changes the route, never the data.
+/// Prefer a lossless format that reports direct support. The system chooses
+/// the actual route. Packing in a wider container only adds padding.
 fn by_preference(source: SourceFormat) -> Vec<(DeviceFormat, u32)> {
     let mut formats: Vec<_> = candidates(source)
         .map(|format| {
@@ -165,6 +165,12 @@ fn by_preference(source: SourceFormat) -> Vec<(DeviceFormat, u32)> {
     formats
 }
 
+fn backlog_limit(renderer: *mut c_void, rate: u32) -> u64 {
+    let latency = unsafe { qy_oh_latency_ms(renderer) };
+    let rate = u64::from(rate);
+    rate + u64::try_from(latency).map_or(0, |ms| ms.min(10_000) * rate / 1000)
+}
+
 impl Backend for Output {
     type Attempt = Attempt;
     type Pending = Pending;
@@ -178,6 +184,7 @@ impl Backend for Output {
                 interrupt: AtomicI32::new(0),
                 error: AtomicI32::new(0),
                 device_lost: AtomicBool::new(false),
+                route_changed: AtomicBool::new(false),
 
                 last_media_frame: AtomicU64::new(0),
                 packets: AtomicU64::new(0),
@@ -223,11 +230,7 @@ impl Backend for Output {
                             requested_sample,
                         )
                     });
-                    let latency = unsafe { qy_oh_latency_ms(renderer.as_ptr()) };
-                    let rate_frames = u64::from(format.sample_rate());
-                    let backlog_cap = rate_frames
-                        + u64::try_from(latency)
-                            .map_or(0, |ms| ms.min(10_000) * rate_frames / 1000);
+                    let backlog_cap = backlog_limit(renderer.as_ptr(), format.sample_rate());
                     // Keep the successful OHAudio getter values separate from the request.
                     if let Ok(mut current) = self.0.readback.lock() {
                         *current = Some(Readback {
@@ -396,6 +399,7 @@ impl Pending {
                 interrupt: AtomicI32::new(0),
                 error: AtomicI32::new(0),
                 device_lost: AtomicBool::new(false),
+                route_changed: AtomicBool::new(false),
 
                 last_media_frame: AtomicU64::new(0),
                 packets: AtomicU64::new(0),
@@ -419,6 +423,24 @@ impl Pending {
             if backlog <= self.backlog_cap {
                 self.shared.backlog.store(backlog, Relaxed);
             }
+        }
+    }
+
+    // Query on the renderer worker only. A route change can keep the same
+    // stream id. Keep its PCM contract until the next normal stream open.
+    fn refresh_route(&mut self, renderer: *mut c_void) {
+        let rate = self.format.sample_rate();
+        let channels = i32::from(self.format.channels());
+        let sample = sample_enum(self.format);
+        let direct = support_code(unsafe { qy_oh_direct_supported(rate as i32, channels, sample) });
+        let offload =
+            support_code(unsafe { qy_oh_offload_supported(rate as i32, channels, sample) });
+        self.backlog_cap = backlog_limit(renderer, rate);
+        if let Ok(mut current) = self.shared.readback.lock()
+            && let Some(info) = current.as_mut()
+        {
+            info.direct = direct;
+            info.offload = offload;
         }
     }
 
@@ -473,6 +495,9 @@ impl Pending {
                     started_ns = unsafe { qy_oh_now_ns() };
                 }
                 drain = None;
+            }
+            if self.callback.route_changed.swap(false, AcqRel) {
+                self.refresh_route(renderer);
             }
             self.shared
                 .queued
@@ -610,6 +635,7 @@ pub(crate) extern "C" fn qy_oh_device_change(cookie: *const c_void, reason: i32)
     if reason == OLD_DEVICE_UNAVAILABLE {
         callback.device_lost.store(true, Release);
     }
+    callback.route_changed.store(true, Release);
 }
 
 #[cfg(test)]
@@ -631,6 +657,7 @@ pub(crate) mod tests {
             interrupt: AtomicI32::new(0),
             error: AtomicI32::new(0),
             device_lost: AtomicBool::new(false),
+            route_changed: AtomicBool::new(false),
 
             last_media_frame: AtomicU64::new(0),
             packets: AtomicU64::new(0),

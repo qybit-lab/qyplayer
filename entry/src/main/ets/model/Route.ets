@@ -36,6 +36,10 @@ export function routeBadge(label: string): string {
   return label || '未报告';
 }
 
+export function compactRouteBadge(label: string): string {
+  return label.includes('蓝牙') || label.includes('USB') || label.includes('星闪') ? routeBadge(label) : '';
+}
+
 export function pcmBadge(sample: number): string {
   if (sample === 1) { return 'PCM16'; }
   if (sample === 2) { return 'PCM24'; }
@@ -53,6 +57,14 @@ export class Route {
   private label: string = '';
 
   private publish(value: string): void {
+    // Two different headsets may share a transport label and stream id.
+    if (value && this.spatial !== undefined) {
+      try {
+        this.spatialChanged(this.spatial.isSpatializationEnabledForCurrentDevice());
+      } catch (_) {
+        this.spatialChanged(false);
+      }
+    }
     if (value !== this.label) {
       this.label = value;
       AppStorage.setOrCreate('qyRoute', value);

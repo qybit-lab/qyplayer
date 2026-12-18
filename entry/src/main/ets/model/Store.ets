@@ -182,18 +182,23 @@ class Store {
     return restored;
   }
 
-  async savePlace(place: SavedPlace): Promise<void> {
+  // Serialize periodic, background and exit saves using the same temp file.
+  private writes: Promise<void> = Promise.resolve();
+
+  savePlace(place: SavedPlace): Promise<void> {
     if (this.dir.length === 0) {
-      return;
+      return this.writes;
     }
-    try {
-      await writeText(this.path('place.json'), JSON.stringify(place));
-    } catch (_) {
-      // Losing the position is harmless.
-    }
+    const path = this.path('place.json');
+    const json = JSON.stringify(place);
+    this.writes = this.writes.then(() => writeText(path, json)).catch(() => {
+      // A failed write must not block future saves.
+    });
+    return this.writes;
   }
 
   async loadPlace(): Promise<SavedPlace | undefined> {
+    await this.writes;
     const raw = await readText(this.path('place.json'));
     if (raw === undefined) {
       return undefined;

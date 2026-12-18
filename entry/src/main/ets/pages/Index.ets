@@ -6,7 +6,7 @@ import { chooseFiles, chooseFolder, Library, scanFolder, Track, TrackDetails } f
 import { store } from '../model/Store';
 import { Line, currentLine, linePosition } from '../model/Lyrics';
 import { Command, playback, PlayMode, modeName, nextMode } from '../model/Playback';
-import { routeBadge, pcmBadge } from '../model/Route';
+import { routeBadge, compactRouteBadge, pcmBadge } from '../model/Route';
 import { Pulse } from './Pulse';
 
 // Settings that survive a restart. PersistentStorage writes these AppStorage
@@ -405,7 +405,25 @@ struct Index {
   private async exportReport(): Promise<void> {
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      if (await playback.exportDiagnostics(context)) {
+      const summary = await playback.diagnosticSummary();
+      const prompt = this.getUIContext().getPromptAction();
+      const choice = await prompt.showDialog({
+        title: '播放诊断预览',
+        message: summary,
+        buttons: [{ text: '取消', color: '#808080' }, { text: '保存摘要', color: '#28798D' },
+          { text: '附加快照…', color: '#28798D' }]
+      });
+      if (choice.index !== 1 && choice.index !== 2) { return; }
+      const detailed = choice.index === 2;
+      if (detailed) {
+        const consent = await prompt.showDialog({
+          title: '附加系统音频快照？',
+          message: '系统会附加未经脱敏的原始信息，可能包含设备标识和会话信息。仅建议本机排查，分享前请先检查文件。',
+          buttons: [{ text: '取消', color: '#808080' }, { text: '附加并保存', color: '#28798D' }]
+        });
+        if (consent.index !== 1) { return; }
+      }
+      if (await playback.exportDiagnostics(context, summary, detailed)) {
         this.message = '播放诊断已保存';
       }
     } catch (_) {
@@ -765,14 +783,14 @@ struct Index {
     if (step === 2) { return '自有解码器  ·  ' + this.channels(s?.sourceChannels); }
     if (step === 3) {
       if (!s?.readRate) { return '尚未建立输出'; }
-      let path = s.direct === 2 ? '设备支持直通，可绕过系统混音' :
-        s.direct === 1 ? '经系统混音' : '是否直通未知';
+      let path = s.direct === 2 ? '设备支持直通，实际通路未确认' :
+        s.direct === 1 ? '未报告直通支持' : '是否直通未知';
       if (s.direct === 2 && !s.sourceFloat && s.outputBits > s.sourceBits) {
         // The direct-capable container was chosen; pack only pads the low bits.
         path += '（补零至 ' + s.outputBits + ' bit）';
       }
       // Only an exception is worth a word: effects still applied by the system.
-      return s.streamEffect === 1 ? path + '  ·  原采样率，未改变样本' : path + '  ·  系统音效可能仍在生效';
+      return s.streamEffect === 1 ? path + '  ·  应用保持原始 PCM' : path + '  ·  系统音效可能仍在生效';
     }
     if (this.spatial) { return '系统空间音频已开启，会改变声音，可在系统设置中关闭'; }
     return '最终硬件采样率与位深由系统决定';
@@ -971,15 +989,15 @@ struct Index {
         Text(this.sourceText()).fontFamily('monospace').fontColor(this.tint()).fontSize(12).maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
         if (this.status?.direct === 2) {
-          Text('直通').fontColor(this.tint()).fontSize(10)
+          Text('直通可用').fontColor(this.tint()).fontSize(10)
             .border({ color: RULE, width: 0.7, radius: 4 }).padding({ left: 4, right: 4, top: 2, bottom: 2 })
         }
         if (this.spatial) {
           Text('空间音频').fontColor('#F0A986').fontSize(10)
             .border({ color: '#55F0A986', width: 0.7, radius: 4 }).padding({ left: 4, right: 4, top: 2, bottom: 2 })
         }
-        if (this.outputDevice.includes('蓝牙') || this.outputDevice.includes('USB')) {
-          Text(routeBadge(this.outputDevice)).fontColor(this.tint()).fontSize(10).fontFamily('monospace')
+        if (compactRouteBadge(this.outputDevice)) {
+          Text(compactRouteBadge(this.outputDevice)).fontColor(this.tint()).fontSize(10).fontFamily('monospace')
             .border({ color: RULE, width: 0.7, radius: 4 }).padding({ left: 4, right: 4, top: 2, bottom: 2 })
         }
         this.Icon(this.panel === 'chain' ? $r('app.media.ic_close') : $r('app.media.ic_arrow'), 12, this.tint())

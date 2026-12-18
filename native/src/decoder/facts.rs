@@ -6,6 +6,8 @@ use std::{fs::File, os::unix::fs::FileExt};
 pub(crate) struct TrackFacts {
     pub bytes: u64,
     pub frames: u64,
+    /// Absolute PCM end observed at decoder EOF (independent of declared duration).
+    pub decoded_end: Option<u64>,
     pub rate: u32,
     pub bits: u32,
     pub channels: u32,

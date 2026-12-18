@@ -69,7 +69,7 @@ class Widget {
         // Also a card removed while the app was not running.
         this.failed++;
         const code = (error as BusinessError).code;
-        this.lastError = code !== undefined ? String(code) : (error as Error).message;
+        this.lastError = typeof code === 'number' ? String(code) : '未知错误码';
       } finally {
         closeFd(binding.fd);
       }

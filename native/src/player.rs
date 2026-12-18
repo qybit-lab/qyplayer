@@ -200,9 +200,15 @@ pub(crate) struct Shared {
 
 impl Shared {
     pub fn note_queue_low(&self, ms: u64) {
-        let _ = self.queue_low.fetch_update(Relaxed, Relaxed, |old| {
-            (old == 0 || ms + 1 < old).then_some(ms + 1)
-        });
+        // Preserve the zero sentinel and support the declared Rust 1.88 minimum.
+        let value = ms.saturating_add(1);
+        if self
+            .queue_low
+            .compare_exchange(0, value, Relaxed, Relaxed)
+            .is_err()
+        {
+            self.queue_low.fetch_min(value, Relaxed);
+        }
     }
 
     /// Least queued audio in ms since the last play request, if measured.
@@ -548,9 +554,17 @@ fn run(shared: Arc<Shared>, rx: mpsc::Receiver<()>) {
                                         && old.device == status.device
                                         && old.user_seeks == status.user_seeks =>
                                 {
+                                    // Status snapshots are throttled. Use the observed PCM
+                                    // boundary, not the last UI tick before the transition.
+                                    let end = decoding
+                                        .facts
+                                        .lock()
+                                        .ok()
+                                        .and_then(|facts| facts.get(&state.track)?.decoded_end)
+                                        .unwrap_or(old.position_frames);
                                     Some(Tail {
                                         track: state.track,
-                                        end: old.position_frames,
+                                        end,
                                         source: old.source,
                                     })
                                 }

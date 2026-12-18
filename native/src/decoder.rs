@@ -136,13 +136,16 @@ impl FormatsDecoder {
         }
     }
 
-    fn record_mp3_repairs(&self) {
+    fn record_end(&self) {
         if let Some(tracks) = &self.tracks
             && let Ok(mut all) = tracks.facts.lock()
             && let Some(facts) = all.get_mut(&tracks.current.load(Relaxed))
         {
-            facts.tail_shortfall = self.mp3.tail_shortfall();
-            facts.trailing_data = self.mp3.trailing_data();
+            facts.decoded_end = Some(self.frame);
+            if self.codec == Codec::Mp3 {
+                facts.tail_shortfall = self.mp3.tail_shortfall();
+                facts.trailing_data = self.mp3.trailing_data();
+            }
         }
     }
 
@@ -273,8 +276,8 @@ impl Decoder for FormatsDecoder {
                 return Err(error);
             }
         };
-        if progress.status == Status::End && self.codec == Codec::Mp3 {
-            self.record_mp3_repairs();
+        if progress.status == Status::End {
+            self.record_end();
         }
         Ok(progress)
     }

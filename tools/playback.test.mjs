@@ -323,7 +323,7 @@ test('a playback problem becomes one plain prompt naming the track', () => {
   assert.equal(playback.takeNotice(status), '无法播放《第一首》：当前输出设备不支持 192 kHz，无法按原规格播放');
   assert.match(problemText(1, 0), /重新选择音乐目录/);
   assert.equal(problemText(99, 0), '无法播放');
-  assert.deepEqual([0, 1, 2].map(directLabel), ['未知', '不支持（经系统混音）', '支持（系统可绕过混音）']);
+  assert.deepEqual([0, 1, 2].map(directLabel), ['未知', '未报告直通支持', '支持（实际通路未确认）']);
 });
 
 test('particle look emits by band level while playing and stops when paused', async () => {
@@ -382,6 +382,8 @@ test('a restored queue starts paused at the saved place, and pausing saves the p
   // Already running: a second restore does nothing.
   playback.restore({ tracks }, tracks[0], { uri: 'a', positionMs: 0, rate: 0, mode: 0 });
   assert.equal(calls.filter(c => c[0] === 'restore').length, 1);
+  playback.setForeground(false);
+  assert.deepEqual(saved, []);
   state = { ...state, playIntent: 1, positionMs: 70500, sourceRate: 96000, mode: 3 };
   playback.command(Command.Pause);
   assert.equal(saved.at(-1).uri, 'b');
@@ -488,7 +490,10 @@ test('the card gets the sung line, and a destroyed window saves the place and st
   const native = {
     setResolver() {}, clearResolver() {}, snapshot: () => ({ ...state }),
     play: (generation) => { state.generation = generation; },
-    command: kind => { calls.push(kind); if (kind === 6) { state.running = 0; } }
+    command: kind => {
+      calls.push(kind);
+      if (kind === 6) Object.assign(state, {running:0, playing:0, playIntent:0, positionMs:0, sourceRate:0});
+    }
   };
   const details = { title: 'A', artist: 'X', lyrics: [new Line(0, 'one'), new Line(1000, 'two'), new Line(2000, 'three')] };
   const { playback, Command } = load('Playback', {
@@ -505,9 +510,12 @@ test('the card gets the sung line, and a destroyed window saves the place and st
   const tracks = [{ title: 'A', uri: 'a', lyricOffsetMs: 0 }];
   playback.play({ tracks }, tracks[0]);
   assert.deepEqual(shown.at(-1), ['A', true, 'two', 'three']);
+  state.positionMs = 91200;
   playback.stopForExit();
-  assert.equal(saved.at(-1).positionMs, 1200);
+  assert.equal(saved.at(-1).positionMs, 91200);
   assert.equal(calls.at(-1), Command.Stop);
+  playback.destroy();
+  assert.deepEqual(saved.map(p => [p.positionMs,p.rate]), [[1200,44100],[91200,44100]]);
 });
 
 test('after the ability is destroyed, a card button restores the queue again', async () => {
@@ -539,4 +547,85 @@ test('after the ability is destroyed, a card button restores the queue again', a
   await playback.fromCard('toggle');
   assert.deepEqual(restores, [0, 0]);
   assert.equal(state.playIntent, 1);
+});
+
+test('the compact player includes NearLink and follows spatial audio when the same stream moves', () => {
+  let notify, spatial = false;
+  const storage = new Map();
+  const audio = {
+    DeviceType: { SPEAKER: 2, NEARLINK: 31, HEARING_AID: 30 },
+    getAudioManager: () => ({
+      getRoutingManager: () => ({declareDeviceTypesCompatibility() {}}),
+      getSpatializationManager: () => ({
+        isSpatializationEnabledForCurrentDevice: () => spatial, on() {}, off() {}
+      }),
+      getStreamManager: () => ({
+        on: (_, fn) => { notify = fn; }, off() {}, getCurrentAudioRendererInfoArray: async () => []
+      })
+    })
+  };
+  const {route, compactRouteBadge} = load('Route', {
+    audio, AppStorage: {setOrCreate: (key, value) => storage.set(key, value)}
+  }, '{route: new Route(), compactRouteBadge}');
+  route.start();
+  route.update(15);
+  const move = deviceType => notify([{streamId:15, deviceDescriptors:[{deviceType}]}]);
+  spatial = true;
+  move(31);
+  assert.equal(compactRouteBadge(storage.get('qyRoute')), '星闪');
+  assert.equal(storage.get('qySpatial'), true);
+  spatial = false;
+  move(31);
+  assert.equal(storage.get('qySpatial'), false);
+  move(2);
+  assert.equal(compactRouteBadge(storage.get('qyRoute')), '');
+  assert.equal(storage.get('qySpatial'), false);
+  route.stop();
+});
+
+test('diagnostic preview omits titles, URIs and exception details, and a system dump requires opt-in', async () => {
+  const secret = 'file:///private/music/私密曲名.flac';
+  const written = [];
+  let dumps = 0;
+  const controller = {
+    isActive: async () => true, getAVPlaybackState: async () => ({state:1}),
+    getAVMetadata: async () => ({title:secret}), destroy: async () => {}
+  };
+  const {playback} = load('Playback', {
+    Route: class {}, native: {snapshot: () => ({error:secret, diagnostic:secret, track:0}), peakRss: () => 10},
+    widget: {report: () => 'ok'}, AppStorage: {get: () => undefined}, hilog: {warn() {}},
+    picker: {DocumentSaveOptions: class {}, DocumentViewPicker: class {async save() {return ['report'];}}},
+    fs: {OpenMode:{}, open:async () => ({fd:8}), write:async (_, text) => written.push(text), close:async () => {}},
+    audio: {getAudioManager: () => ({getDebuggingManager: () => ({printAppInfo: () => dumps++})})}
+  }, '{playback}');
+  playback.session = {getController: async () => controller};
+  playback.sessionFailed('元数据', {code:1234, message:secret});
+  const summary = await playback.diagnosticSummary();
+  assert.match(summary,/1234/);
+  assert.doesNotMatch(summary,/私密曲名|file:|标题/);
+  assert.equal(await playback.exportDiagnostics({}, summary),true);
+  assert.deepEqual(written,[summary]);
+  assert.equal(dumps,0);
+  await playback.exportDiagnostics({}, summary, true);
+  assert.equal(dumps,1);
+});
+
+test('bookmark saves cannot overtake an earlier in-flight file rename', async () => {
+  let finish;
+  const delayed = new Promise(resolve => { finish = resolve; });
+  const events = [];
+  const fs = {
+    OpenMode:{}, open: async () => ({fd:1}), close:async () => {},
+    write:async (_, text) => events.push(JSON.parse(text).positionMs),
+    rename:async () => { await delayed; events.push('renamed'); }
+  };
+  const store = load('Store',{fs,fileShare:{OperationMode:{READ_MODE:1}}},'store');
+  store.init({filesDir:'/data'});
+  const first = store.savePlace({positionMs:1000});
+  const last = store.savePlace({positionMs:90000});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(events,[1000]);
+  finish();
+  await Promise.all([first,last]);
+  assert.deepEqual(events,[1000,'renamed',90000,'renamed']);
 });

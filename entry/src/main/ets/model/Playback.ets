@@ -67,8 +67,8 @@ export function problemText(kind: number, value: number): string {
 }
 
 export function directLabel(direct: number): string {
-  if (direct === 2) { return '支持（系统可绕过混音）'; }
-  if (direct === 1) { return '不支持（经系统混音）'; }
+  if (direct === 2) { return '支持（实际通路未确认）'; }
+  if (direct === 1) { return '未报告直通支持'; }
   return '未知';
 }
 
@@ -87,8 +87,8 @@ export function streamEffectLabel(mode: number): string {
 
 function describe(error: Object): string {
   const code = (error as BusinessError).code;
-  const message = (error as Error).message ?? '';
-  return code !== undefined ? String(code) + ' ' + message : message;
+  // Exception messages can include a URI, media title or device name.
+  return typeof code === 'number' ? String(code) : '未知错误码';
 }
 
 class Playback {
@@ -342,7 +342,10 @@ class Playback {
   /** Save where playback is, at most every 5 s unless forced. */
   private rememberPlace(state: NativeStatus, force: boolean): void {
     const track = this.track(state);
-    if (track === undefined || (!force && Date.now() - this.placeSavedAt < 5000)) {
+    // Both window and ability teardown can run. Stop clears the native clock
+    // but retains the queue. Never overwrite the bookmark with an empty clock.
+    if (track === undefined || !state.running || !state.sourceRate ||
+      (!force && Date.now() - this.placeSavedAt < 5000)) {
       return;
     }
     const place = new SavedPlace();
@@ -466,7 +469,6 @@ class Playback {
     if (this.context === undefined) {
       return;
     }
-    this.rememberPlace(native.snapshot(), true);
     this.command(Command.Stop);
   }
 
@@ -570,9 +572,7 @@ class Playback {
       try {
         const active = await controller.isActive();
         const playback = await controller.getAVPlaybackState();
-        const metadata = await controller.getAVMetadata();
-        text += ' · 系统读回：激活 ' + (active ? '是' : '否') + ' · 状态 ' + playback.state +
-          ' · 标题 ' + (metadata.title ?? '无');
+        text += ' · 系统读回：激活 ' + (active ? '是' : '否') + ' · 状态 ' + playback.state;
       } finally {
         await controller.destroy();
       }
@@ -582,15 +582,9 @@ class Playback {
     return text;
   }
 
-  async exportDiagnostics(context: common.UIAbilityContext): Promise<boolean> {
+  async diagnosticSummary(): Promise<string> {
     const state = native.snapshot();
-    const options = new picker.DocumentSaveOptions();
-    options.newFileNames = ['qyplayer-diagnostics.txt'];
-    const files = await new picker.DocumentViewPicker(context).save(options);
-    if (files.length === 0) {
-      return false;
-    }
-    const text = [
+    return [
       'qyplayer 播放诊断',
       'Rust 状态 ' + (state.loaded > 0 ? '已加载' : '未初始化'),
       '播放模式 ' + modeName(state.mode) + ' · 序号 ' + (state.track + 1) + '/' + this.queue(state).length,
@@ -601,10 +595,10 @@ class Playback {
       '流读回 ' + state.readRate + ' Hz / 格式码 ' + state.readSample + ' / ' + state.readChannels + ' 声道',
       '输出请求 OHAudio ' + state.outputRate + ' Hz / ' + state.outputBits + ' bit',
       '建流时 ' + streamEffectLabel(state.streamEffect),
-      '直通输出 ' + directLabel(state.direct) + ' · 低功耗通路 ' + offloadLabel(state.offload),
+      '直通能力 ' + directLabel(state.direct) + ' · 低功耗通路 ' + offloadLabel(state.offload),
       '系统空间音频 ' + (AppStorage.get<boolean>('qySpatial') ? '开启' : '未开启或未知'),
       '最近的问题 ' + (state.noticeSeq ? '第 ' + (state.noticeTrack + 1) + ' 首 · ' + problemText(state.noticeKind, state.noticeValue) : '无'),
-      '错误详情 ' + (state.error || '无'),
+      '播放错误 ' + (state.error ? '有' : '无'),
       '播放设备类型 ' + (AppStorage.get<string>('qyRoute') || '未报告'),
       '最终硬件参数 未确认',
       '封面律动 ' + (AppStorage.get<string>('qyPulseReport') || '尚未采集'),
@@ -615,13 +609,23 @@ class Playback {
       '进程 RSS 峰值 KiB ' + native.peakRss(),
       '可视化偏好 ' + (AppStorage.get<boolean>('qyMotion') === false ? '静态' : '动态'),
       '系统减少动画 ' + (AppStorage.get<boolean>('qyReduceMotion') ? '开启' : '未开启'),
-      state.diagnostic,
       this.systemMessage
     ].join('\n');
+  }
+
+  async exportDiagnostics(context: common.UIAbilityContext, summary: string, detailed: boolean = false): Promise<boolean> {
+    const options = new picker.DocumentSaveOptions();
+    options.newFileNames = [detailed ? 'qyplayer-diagnostics-system.txt' : 'qyplayer-diagnostics.txt'];
+    const files = await new picker.DocumentViewPicker(context).save(options);
+    if (files.length === 0) {
+      return false;
+    }
     try {
       const file = await fs.open(files[0], fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
       try {
-        await fs.write(file.fd, text + '\n\n---- 系统音频服务快照（AudioDebuggingManager，格式随系统版本变化）----\n');
+        await fs.write(file.fd, summary);
+        if (!detailed) { return true; }
+        await fs.write(file.fd, '\n\n---- 系统音频服务快照（AudioDebuggingManager，格式随系统版本变化）----\n');
         try {
           // The audio service appends its own text: every renderer of this process
           // (including the native OHAudio stream), its pipe, volume and device.
@@ -639,7 +643,6 @@ class Playback {
   }
 
   destroy(): void {
-    this.rememberPlace(native.snapshot(), true);
     this.command(Command.Stop);
     this.command(Command.Visual, 0);
     this.taskWanted = false;

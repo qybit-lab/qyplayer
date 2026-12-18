@@ -23,6 +23,7 @@ struct Driver {
     system_underflows: i64,
     /// Only this OHAudio sample format reports direct playback (0: all).
     direct_only: i32,
+    no_offload: bool,
     /// What the route reports as its latency.
     latency_ms: i32,
     streams: Vec<(i32, Vec<u8>)>,
@@ -202,7 +203,7 @@ extern "C" fn direct_supported(_: i32, _: i32, sample: i32) -> i32 {
 }
 #[unsafe(export_name = "qy_oh_offload_supported")]
 extern "C" fn offload_supported(_: i32, _: i32, _: i32) -> i32 {
-    1
+    i32::from(!DRIVER.lock().unwrap().no_offload)
 }
 #[unsafe(export_name = "qy_oh_latency_ms")]
 extern "C" fn latency(_: *mut c_void) -> i32 {
@@ -574,6 +575,7 @@ fn title_follows_the_audio_still_in_system_buffers() {
     pump_until(3000, |_| Player::global().shared.lock().track == 1);
     // The stream went on, but the last quarter second of track 0 is still queued.
     let tail = snapshot();
+    assert_eq!(Player::global().shared.lock().tail.unwrap().end, 44_100);
     assert_eq!(tail.track, 0);
     assert_eq!(tail.source_rate, 44100);
     assert!(
@@ -601,7 +603,9 @@ fn a_lossless_container_the_system_plays_directly_is_preferred() {
     let streams = std::mem::take(&mut DRIVER.lock().unwrap().streams);
     let raw = std::fs::read(test_path(0)).unwrap()[44..].to_vec();
     let padded: Vec<u8> = raw
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .flat_map(|s| [0, 0, s[0], s[1]])
         .collect();
     assert_eq!(streams.len(), 1);
@@ -666,4 +670,24 @@ fn the_shown_position_never_steps_back_when_the_estimate_is_corrected() {
         s.position_ms > before.position_ms + 400.0
     });
     assert!(after.position_ms > before.position_ms);
+}
+
+#[test]
+fn device_change_refreshes_support_without_reopening_the_stream() {
+    let _fixture = Fixture::start();
+    wav_seconds(0, 44100, 16, 5);
+    qy_play(31, 1, 0);
+    let first = pump_until(1500, |s| s.playing > 0);
+    assert_eq!((first.direct, first.offload), (2, 2));
+    {
+        let mut d = DRIVER.lock().unwrap();
+        d.direct_only = 3;
+        d.no_offload = true;
+        crate::output::qy_oh_device_change(d.cookie as *const c_void, 1);
+    }
+    let switched = pump_until(1000, |s| s.direct == 1 && s.offload == 1);
+    assert_eq!(switched.stream_id, first.stream_id);
+    assert_eq!(switched.output_bits, 16);
+    assert_eq!(switched.playing, 1);
+    assert_eq!(DRIVER.lock().unwrap().streams.len(), 1);
 }
