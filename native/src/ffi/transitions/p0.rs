@@ -9,7 +9,7 @@ use std::time::Instant;
 
 // Independent little-endian reference. Two odd multipliers give a unique stereo
 // pair per frame at 24 bits. At 16 bits the right channel also encodes the epoch.
-fn track(index: u32, rate: u32, bits: u32, seconds: u32, flac: bool) -> Vec<u8> {
+pub(super) fn track(index: u32, rate: u32, bits: u32, seconds: u32, flac: bool) -> Vec<u8> {
     let width = (bits / 8) as usize;
     let frames = rate * seconds + 137;
     let mut pcm = Vec::with_capacity(frames as usize * width * 2);

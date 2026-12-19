@@ -8,6 +8,7 @@ use std::time::Duration;
 
 mod p0;
 mod p1;
+mod p3;
 
 static SERIAL: Mutex<()> = Mutex::new(());
 #[derive(Default)]
@@ -149,6 +150,7 @@ extern "C" fn open(
 ) -> i32 {
     let mut d = DRIVER.lock().unwrap();
     d.cookie = cookie as usize;
+    d.default_effect = false; // Each mock stream starts with EFFECT_NONE.
     d.running = false;
     d.stride = channels as usize * [1, 2, 3, 4, 4][sample as usize];
     d.rate = rate;

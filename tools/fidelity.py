@@ -33,6 +33,22 @@ P0 = (
     "cpu_load_and_stalled_reads_exact_pcm",
     "mixed_rate_sequence_exact_pcm",
 )
+P3_TESTS = (
+    "output::tests::p3::callback_matches_reference_fifo",
+    "ffi::transitions::p3::ordered_command_pairs_match_model",
+    "ffi::transitions::p3::playback_modes_match_boundary_model",
+)
+# Exact workload, including accepted PCM frames. Reject a shortened trace
+# even if its remaining assertions all pass.
+P3_CASES = {
+    ("P3-02", "S16"): (16384, 1199100),
+    ("P3-02", "S24"): (16384, 806684),
+    ("P3-02", "S32"): (16384, 596546),
+    ("P3-03", "commands"): (506, 46899),
+    ("P3-03", "sequence"): (2, 144274),
+    ("P3-03", "single"): (3, 192975),
+    ("P3-03", "shuffle"): (5, 289249),
+}
 CAPTURE = "ffi::transitions::capture_fidelity_pcm"
 # Download only for testing. See docs/fidelity.md for source and attribution.
 RECORDINGS = {
@@ -72,6 +88,22 @@ def recordings():
             path.write_bytes(data)
 
 
+def model_reports(output):
+    lines = output.splitlines()
+    for test in P3_TESTS:
+        require(lines.count(f"test {test} ... ok") == 1, f"Missing successful P3 test: {test}")
+    results = {}
+    for line in lines:
+        if line.startswith("P3-"):
+            group, scenario, steps, frames = line.split()
+            key = group, scenario
+            require(key not in results, f"Duplicate P3 case: {key}")
+            results[key] = int(steps), int(frames)
+    require(results == P3_CASES, f"Incomplete or changed P3 matrix: {results}")
+    return [dict(group=group, scenario=name, steps=results[group, name][0],
+                 pcm_frames=results[group, name][1], status="passed") for group, name in P3_CASES]
+
+
 def native_tests():
     # Ask Cargo for the binary, including when CARGO_TARGET_DIR is overridden.
     build = subprocess.check_output([
@@ -81,7 +113,7 @@ def native_tests():
     binary, = (row["executable"] for row in map(json.loads, build.splitlines())
                if row.get("executable") and row["target"]["name"] == "qy_harmony")
     # Fail closed if a required case is removed, filtered out or marked ignored.
-    run = subprocess.run([binary, "--format", "pretty", "--color", "never"],
+    run = subprocess.run([binary, "--format", "pretty", "--color", "never", "--show-output"],
                          stdout=subprocess.PIPE, text=True, timeout=180)
     print(run.stdout, end="", flush=True)
     run.check_returncode()
@@ -89,7 +121,7 @@ def native_tests():
     for test in P0:
         require(f"test ffi::transitions::p0::{test} ... ok" in passed,
                 f"Missing successful P0 test: {test}")
-    return binary
+    return binary, model_reports(run.stdout)
 
 
 def ffmpeg(*args, data=None):
@@ -261,11 +293,11 @@ def verify_case(binary, work, case, tones, bands, music):
 def main():
     REPORT.mkdir(parents=True, exist_ok=True)
     files = ("results.csv", "frequencies.csv", "mp3-bass.csv", "p0.csv",
-             "endurance.csv", "peaks.csv", "stereo-bass.csv", "ohaudio.csv")
+             "endurance.csv", "peaks.csv", "stereo-bass.csv", "ohaudio.csv", "p3.csv")
     for name in files:
         (REPORT / name).unlink(missing_ok=True)
     recordings()
-    binary = native_tests()
+    binary, models = native_tests()
     contracts = p2.run(binary, ffmpeg, capture)
     require(len(contracts) == 68, "incomplete P2 OHAudio report")
     results, tones, bands, music = [], [], [], []
@@ -281,13 +313,13 @@ def main():
     require(counts == (52, 52, 24), f"incomplete test matrix: {counts}")
     p0 = [dict(test=name, status="passed") for name in P0]
     require((len(endurance), len(peaks), len(music)) == (60, 6, 24), "incomplete P1 reports")
-    reports = (results, tones, bands, p0, endurance, peaks, music, contracts)
+    reports = (results, tones, bands, p0, endurance, peaks, music, contracts, models)
     for name, rows in zip(files, reports, strict=True):
         with (REPORT / name).open("w", newline="", encoding="utf-8") as f:
             writer = csv.DictWriter(f, fieldnames=list(rows[0]))
             writer.writeheader()
             writer.writerows(rows)
-    print(f"Passed 3 P0, 3 P1, 3 P2, 48 lossless, 4 MP3, 52 tone and 24 MP3 band checks. Reports: {REPORT}")
+    print(f"Passed 3 P0, 3 P1, 3 P2, 2 P3, 48 lossless, 4 MP3, 52 tone and 24 MP3 band checks. Reports: {REPORT}")
 
 
 if __name__ == "__main__":

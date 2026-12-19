@@ -31,7 +31,7 @@ jobs:
           rustup default stable
       - name: Test playback coordinator
         run: node --test tools/playback.test.mjs
-      - name: Verify P0, P1, P2, decoder and callback PCM
+      - name: Verify P0, P1, P2, P3, decoder and callback PCM
         run: python tools/fidelity.py
       - uses: actions/upload-artifact@v4
         with:

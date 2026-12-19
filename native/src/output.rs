@@ -472,17 +472,22 @@ impl Pending {
                 3 => self.shared.on_interrupt(true),
                 _ => {}
             }
-            if self.callback.device_lost.load(Acquire) {
-                if ctl.pause.load(Acquire) {
-                    // The pause is in effect; a later resume plays on the new device.
-                    self.callback.device_lost.store(false, Release);
-                    device_handled = false;
-                } else if !device_handled {
-                    self.shared.on_device_lost();
-                    device_handled = true;
-                }
+            let lost = self.callback.device_lost.load(Acquire);
+            if lost && !device_handled && !ctl.pause.load(Acquire) {
+                self.shared.on_device_lost();
+                #[cfg(all(test, not(target_env = "ohos")))]
+                tests::sync_unplug_pause(ctl);
+                device_handled = true;
             }
-            let want_play = !ctl.pause.load(Acquire) && !self.shared.focus_lost.load(Acquire);
+            // Pause can be acknowledged while on_device_lost is returning.
+            // Use one observation for both the write gate and renderer state:
+            // an immediate resume may otherwise hide the pause from the next poll.
+            let paused = ctl.pause.load(Acquire);
+            if lost && paused {
+                self.callback.device_lost.store(false, Release);
+                device_handled = false;
+            }
+            let want_play = !paused && !self.shared.focus_lost.load(Acquire);
             if want_play != playing {
                 let result = unsafe {
                     if want_play {
@@ -647,6 +652,12 @@ pub(crate) mod tests {
     use super::*;
     use qy_pcm_format::pack::Pcm;
     use qy_pcm_format::ring::{FrameProducer, frame_ring, reconfigure_for};
+
+    #[cfg(not(target_env = "ohos"))]
+    mod p3;
+
+    #[cfg(not(target_env = "ohos"))]
+    pub(crate) use p3::{interrupt, request_early_pause, sync_unplug_pause};
 
     /// # Safety
     /// The host driver must hold the live renderer's serial callback lock.
