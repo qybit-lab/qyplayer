@@ -267,7 +267,7 @@ def main():
     recordings()
     binary = native_tests()
     contracts = p2.run(binary, ffmpeg, capture)
-    require(len(contracts) == 65, "incomplete P2 OHAudio report")
+    require(len(contracts) == 68, "incomplete P2 OHAudio report")
     results, tones, bands, music = [], [], [], []
     with tempfile.TemporaryDirectory(prefix="qy-fidelity-") as directory:
         work = Path(directory)

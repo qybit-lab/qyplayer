@@ -27,6 +27,8 @@ static int rate, attempts, builders, destroys, opens, releases, effect_requests,
 static atomic_int generation = 1;
 static char order[8];
 static atomic_bool rerouted;
+static atomic_int route_changes;
+static pthread_t driver;
 static atomic_int state;
 static atomic_long frames;
 static pthread_mutex_t callback_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -186,10 +188,14 @@ static OH_AudioStream_AudioEffectMode service_effect(void)
 Result OH_AudioRenderer_GetEffectMode(OH_AudioRenderer *r, OH_AudioStream_AudioEffectMode *out)
 {
     assert(r == RENDERER && effect_requests > 0);
+    // The driver delivers the route callback. Query only on a worker.
+    assert(!pthread_equal(pthread_self(), driver));
     ++effect_reads;
     *out = service_effect();
-    if (CASE("unknown-mode")) *out = (OH_AudioStream_AudioEffectMode)99;
-    return CASE("get-failed") ? FAIL : OK;
+    if (CASE("unknown-mode") || (rerouted && CASE("reroute-unknown"))) {
+        *out = (OH_AudioStream_AudioEffectMode)99;
+    }
+    return CASE("get-failed") || (rerouted && CASE("reroute-failed")) ? FAIL : OK;
 }
 
 OH_AudioCommon_Result OH_AudioManager_GetAudioStreamManager(OH_AudioStreamManager **out)
@@ -228,7 +234,7 @@ Result OH_AudioRenderer_GetCurrentState(OH_AudioRenderer *r, OH_AudioStream_Stat
 
 Result OH_AudioRenderer_Start(OH_AudioRenderer *r)
 {
-    assert(r == RENDERER && effect_requests == generation && effect_reads == generation);
+    assert(r == RENDERER && effect_requests == generation && effect_reads == generation + route_changes);
     assert(state == AUDIOSTREAM_STATE_PREPARED || state == AUDIOSTREAM_STATE_PAUSED);
     state = AUDIOSTREAM_STATE_RUNNING;
     return OK;
@@ -324,21 +330,22 @@ static void pull(int requested, int expected, int stride)
     assert(fwrite(buf + 16, 1, got, stdout) == (size_t)got);
 }
 
-static void exercise_route(void)
+static void exercise_route(bool away, unsigned expected_effect, bool paused)
 {
-    // The simulated service changes its effect on reroute. The app exposes
-    // the creation-time readback, not a live measurement of the new route.
-    rerouted = true;
+    rerouted = away;
+    ++route_changes;
     stream.device(RENDERER, stream.cookie, REASON_NEW_DEVICE_AVAILABLE);
     struct QySnapshot s;
     do {
         tick();
         s = snapshot();
-    } while (s.direct != 1 || s.offload != 2);
-    assert(s.streamId == 739 && s.streamEffect == 1 && s.playing);
-    assert(effect_requests == 1 && effect_reads == 1);
-    // Compare to the simulated service without adding an app-side re-read.
-    assert(service_effect() == EFFECT_DEFAULT);
+    } while (s.direct != (away ? 1u : 2u) || s.offload != (away ? 2u : 1u));
+    // Capabilities and effect must change in the same published readback.
+    assert(s.streamEffect == expected_effect);
+    assert(s.streamId == 739 && s.readRate == (unsigned)rate && s.readSample == 2 && s.readChannels == 2);
+    assert(state == (paused ? AUDIOSTREAM_STATE_PAUSED : AUDIOSTREAM_STATE_RUNNING));
+    assert(s.playing == !paused && frames == 17);
+    assert(effect_requests == 1 && effect_reads == 1 + route_changes);
 }
 
 static struct QySnapshot start_playback(void)
@@ -367,7 +374,7 @@ static void check_end(int total)
         tick();
         s = snapshot();
     } while (s.running);
-    assert(effect_requests == generation && effect_reads == generation);
+    assert(effect_requests == generation && effect_reads == generation + route_changes);
     if (CASE("error")) {
         assert(s.noticeSeq && s.noticeKind == 8);
     } else {
@@ -378,6 +385,7 @@ static void check_end(int total)
 int main(int argc, char **argv)
 {
     assert(argc == 9);
+    driver = pthread_self();
     scenario = argv[1];
     rate = atoi(argv[2]);
     direct = argv[3];
@@ -404,11 +412,16 @@ int main(int argc, char **argv)
         pull(0, 0, stride);
         pull(stride - 1, 0, stride);
         pull(17 * stride + 1, 17 * stride, stride);
-        if (CASE("reroute")) exercise_route();
-        if (CASE("pause")) {
+        if (CASE("reroute")) exercise_route(true, 2, false);
+        if (CASE("reroute-failed") || CASE("reroute-unknown")) {
+            exercise_route(true, 0, false);
+            exercise_route(false, 1, false);
+        }
+        if (CASE("pause") || CASE("reroute-paused")) {
             stream.interrupt(RENDERER, stream.cookie, AUDIOSTREAM_INTERRUPT_FORCE, AUDIOSTREAM_INTERRUPT_HINT_PAUSE);
             while (state != AUDIOSTREAM_STATE_PAUSED) tick();
             assert(snapshot().focusLost);
+            if (CASE("reroute-paused")) exercise_route(true, 2, true);
             qy_command(1, 0);
             while (state != AUDIOSTREAM_STATE_RUNNING) tick();
         }

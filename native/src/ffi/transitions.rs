@@ -27,6 +27,7 @@ struct Driver {
     /// Only this OHAudio sample format reports direct playback (0: all).
     direct_only: i32,
     no_offload: bool,
+    default_effect: bool,
     /// What the route reports as its latency.
     latency_ms: i32,
     streams: Vec<(i32, Vec<u8>)>,
@@ -165,6 +166,15 @@ extern "C" fn open(
 #[unsafe(export_name = "qy_oh_disable_effects")]
 extern "C" fn effects(_: *mut c_void) -> u32 {
     1
+}
+
+#[unsafe(export_name = "qy_oh_effect_mode")]
+extern "C" fn effect_mode(_: *mut c_void) -> u32 {
+    if DRIVER.lock().unwrap().default_effect {
+        2
+    } else {
+        1
+    }
 }
 
 #[unsafe(export_name = "qy_oh_start")]
@@ -692,17 +702,32 @@ fn device_change_refreshes_support_without_reopening_the_stream() {
     wav_seconds(0, 44100, 16, 5);
     qy_play(31, 1, 0);
     let first = pump_until(1500, |s| s.playing > 0);
-    assert_eq!((first.direct, first.offload), (2, 2));
+    assert_eq!(
+        (first.direct, first.offload, first.stream_effect),
+        (2, 2, 1)
+    );
     {
         let mut d = DRIVER.lock().unwrap();
         d.direct_only = 3;
         d.no_offload = true;
+        d.default_effect = true;
         crate::output::qy_oh_device_change(d.cookie as *const c_void, 1);
     }
     let switched = pump_until(1000, |s| s.direct == 1 && s.offload == 1);
+    assert_eq!(switched.stream_effect, 2);
     assert_eq!(switched.stream_id, first.stream_id);
     assert_eq!(switched.output_bits, 16);
     assert_eq!(switched.playing, 1);
+
+    // Two routes can have identical capabilities but different effect modes.
+    {
+        let mut d = DRIVER.lock().unwrap();
+        d.default_effect = false;
+        crate::output::qy_oh_device_change(d.cookie as *const c_void, 1);
+    }
+    let restored = pump_until(1000, |s| s.stream_effect == 1);
+    assert_eq!((restored.direct, restored.offload), (1, 1));
+    assert_eq!(restored.stream_id, first.stream_id);
     assert_eq!(DRIVER.lock().unwrap().streams.len(), 1);
 }
 

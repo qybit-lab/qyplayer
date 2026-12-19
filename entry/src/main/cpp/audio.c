@@ -83,15 +83,20 @@ int32_t qy_oh_open(int32_t rate, int32_t channels, int32_t sample, void *cookie,
     return result;
 }
 
-// A per-stream preference only. Never change the phone's global sound settings.
-// Report what the renderer actually returned even if the request was refused.
-uint32_t qy_oh_disable_effects(OH_AudioRenderer *renderer)
+// Read-only, including when the renderer is already playing or paused.
+uint32_t qy_oh_effect_mode(OH_AudioRenderer *renderer)
 {
     OH_AudioStream_AudioEffectMode mode;
-    (void)OH_AudioRenderer_SetEffectMode(renderer, EFFECT_NONE);
     if (OH_AudioRenderer_GetEffectMode(renderer, &mode) != AUDIOSTREAM_SUCCESS) { return 0; }
     if (mode == EFFECT_NONE) { return 1; }
     return mode == EFFECT_DEFAULT ? 2 : 0;
+}
+
+// Request the preference once at creation. Report the actual mode even on refusal.
+uint32_t qy_oh_disable_effects(OH_AudioRenderer *renderer)
+{
+    (void)OH_AudioRenderer_SetEffectMode(renderer, EFFECT_NONE);
+    return qy_oh_effect_mode(renderer);
 }
 
 int32_t qy_oh_start(OH_AudioRenderer *renderer)

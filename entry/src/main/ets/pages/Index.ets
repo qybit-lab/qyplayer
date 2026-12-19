@@ -5,7 +5,7 @@ import { NativeStatus } from 'libqy.so';
 import { chooseFiles, chooseFolder, Library, scanFolder, Track, TrackDetails } from '../model/Library';
 import { store } from '../model/Store';
 import { Line, currentLine, linePosition } from '../model/Lyrics';
-import { Command, playback, PlayMode, modeName, nextMode } from '../model/Playback';
+import { Command, playback, PlayMode, modeName, nextMode, streamEffectLabel } from '../model/Playback';
 import { routeBadge, compactRouteBadge, pcmBadge } from '../model/Route';
 import { Pulse } from './Pulse';
 
@@ -789,8 +789,7 @@ struct Index {
         // The direct-capable container was chosen; pack only pads the low bits.
         path += '（补零至 ' + s.outputBits + ' bit）';
       }
-      // Only an exception is worth a word: effects still applied by the system.
-      return s.streamEffect === 1 ? path + '  ·  应用保持原始 PCM' : path + '  ·  系统音效可能仍在生效';
+      return path + '  ·  ' + streamEffectLabel(s.streamEffect);
     }
     if (this.spatial) { return '系统空间音频已开启，会改变声音，可在系统设置中关闭'; }
     return '最终硬件采样率与位深由系统决定';

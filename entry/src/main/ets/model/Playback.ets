@@ -594,7 +594,7 @@ class Playback {
       '解码 PCM ' + state.sourceRate + ' Hz / ' + state.sourceBits + ' bit',
       '流读回 ' + state.readRate + ' Hz / 格式码 ' + state.readSample + ' / ' + state.readChannels + ' 声道',
       '输出请求 OHAudio ' + state.outputRate + ' Hz / ' + state.outputBits + ' bit',
-      '建流时 ' + streamEffectLabel(state.streamEffect),
+      streamEffectLabel(state.streamEffect),
       '直通能力 ' + directLabel(state.direct) + ' · 低功耗通路 ' + offloadLabel(state.offload),
       '系统空间音频 ' + (AppStorage.get<boolean>('qySpatial') ? '开启' : '未开启或未知'),
       '最近的问题 ' + (state.noticeSeq ? '第 ' + (state.noticeTrack + 1) + ' 首 · ' + problemText(state.noticeKind, state.noticeValue) : '无'),

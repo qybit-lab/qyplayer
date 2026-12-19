@@ -12,7 +12,14 @@ ROOT = Path(__file__).resolve().parents[1]
 CPP = ROOT / "entry/src/main/cpp"
 MOCK = ROOT / "tools/ohaudio"
 FORMATS = {"1": "S16", "2": "S24", "3": "S32", "4": "F32"}
-GROUPS = {"P2-01": 12, "P2-02": 46, "P2-03": 7}
+GROUPS = {"P2-01": 12, "P2-02": 46, "P2-03": 10}
+# Expected effect readbacks for each device event, independent of stream opens.
+ROUTES = {
+    "reroute": ("default",),
+    "reroute-failed": ("unknown", "none"),
+    "reroute-unknown": ("unknown", "none"),
+    "reroute-paused": ("default",),
+}
 
 
 def build(work):
@@ -90,7 +97,9 @@ def scenarios():
     for name, effect in (("none", 1), ("set-denied", 2), ("already-none", 1),
                          ("kept-default", 2), ("get-failed", 0), ("unknown-mode", 0)):
         yield "P2-03", name, 96000, 24, "2", "23", "2", "2", effect
-    yield "P2-03", "reroute", 96000, 24, "2", "23", "22", "2", 1
+    for name in ROUTES:
+        order = "22" if name == "reroute" else "2"
+        yield "P2-03", name, 96000, 24, "2", "23", order, "2", 1
 
 
 def run_cases(work, binary, ffmpeg, capture):
@@ -102,6 +111,8 @@ def run_cases(work, binary, ffmpeg, capture):
             last = rate, bits
         total = len(outputs["4"]) // 8 if bits == 32 else 8191
         calls = 2 if name == "reroute" else int(bool(chosen))
+        route = ROUTES.get(name, ())
+        reads = calls + len(route)
         frames = total * calls
         expected = outputs[chosen] * calls if chosen else b""
         if name == "error":
@@ -110,15 +121,16 @@ def run_cases(work, binary, ffmpeg, capture):
         proc = subprocess.run([work / "probe", name, str(rate), direct, accepted, order,
                                chosen or "0", str(effect), str(total)],
                               cwd=work, capture_output=True, timeout=10)
-        tag = f"PASS {name} {order} {calls} {calls} {frames}"
+        tag = f"PASS {name} {order} {calls} {reads} {frames}"
         if proc.returncode or proc.stderr.decode().strip() != tag or proc.stdout != expected:
             raise ValueError(f"{group} {name} {rate} Hz: {proc.stderr!r}, "
                              f"PCM {len(proc.stdout)} vs {len(expected)} bytes, expected {tag}")
         rows.append(dict(group=group, scenario=name, rate_hz=rate, source=bits if bits != 32 else "MP3",
                          attempts=" ".join(FORMATS[x] for x in order), output=FORMATS.get(chosen, "rejected"),
-                         frames=frames, effect_requests=calls, effect_reads=calls,
+                         frames=frames, effect_requests=calls, effect_reads=reads,
                          effect_at_open=["unknown", "none", "default"][effect]
-                         if chosen else "n/a", route_effect="default (simulated), cached none, default after reopen" if name == "reroute" else "",
+                         if chosen else "n/a", route_effect=" -> ".join(route),
+                         effect_after_reopen="default" if name == "reroute" else "",
                          status="passed"))
     for group, count in GROUPS.items():
         cases = {(r["scenario"], r["rate_hz"]) for r in rows if r["group"] == group}

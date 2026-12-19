@@ -31,6 +31,7 @@ unsafe extern "C" {
         stream_id: *mut u32,
     ) -> i32;
     fn qy_oh_disable_effects(renderer: *mut c_void) -> u32;
+    fn qy_oh_effect_mode(renderer: *mut c_void) -> u32;
     fn qy_oh_start(renderer: *mut c_void) -> i32;
     fn qy_oh_pause(renderer: *mut c_void) -> i32;
     fn qy_oh_position(renderer: *mut c_void) -> i64;
@@ -435,12 +436,15 @@ impl Pending {
         let direct = support_code(unsafe { qy_oh_direct_supported(rate as i32, channels, sample) });
         let offload =
             support_code(unsafe { qy_oh_offload_supported(rate as i32, channels, sample) });
+        // Do not reapply EFFECT_NONE. A failed read clears the previous route's value.
+        let stream_effect = unsafe { qy_oh_effect_mode(renderer) };
         self.backlog_cap = backlog_limit(renderer, rate);
         if let Ok(mut current) = self.shared.readback.lock()
             && let Some(info) = current.as_mut()
         {
             info.direct = direct;
             info.offload = offload;
+            info.stream_effect = stream_effect;
         }
     }
 

@@ -583,6 +583,19 @@ test('the compact player includes NearLink and follows spatial audio when the sa
   route.stop();
 });
 
+test('diagnostics follow the latest effect readback on the same stream', async () => {
+  const state = {streamId: 739, streamEffect: 1, track: 0};
+  const {playback} = load('Playback', {
+    Route: class {}, native: {snapshot: () => ({...state}), peakRss: () => 10},
+    widget: {report: () => 'ok'}, AppStorage: {get: () => undefined}
+  }, '{playback}');
+  for (const [mode, label] of [[1, '流音效已关闭'], [2, '流音效为系统默认'], [0, '流音效未确认']]) {
+    state.streamEffect = mode;
+    const report = await playback.diagnosticSummary();
+    assert.deepEqual(report.split('\n').filter(line => line.includes('流音效')), [label]);
+  }
+});
+
 test('diagnostic preview omits titles, URIs and exception details, and a system dump requires opt-in', async () => {
   const secret = 'file:///private/music/私密曲名.flac';
   const written = [];
