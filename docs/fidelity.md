@@ -15,8 +15,8 @@ python3 tools/fidelity.py
 
 ## 环境与素材
 
-- 建议 Linux 主机、稳定版 Rust（最低 1.88）、Python 3.12、NumPy、支持 libmp3lame 的 FFmpeg 和 Node.js 24。Python 依赖可用 `python3 -m pip install numpy==2.3.5` 安装。DevEco 构建进程也需能查到这些主机工具。
-- Rust 测试使用 Unix 文件描述符。在 Windows 上，入口会通过 WSL 运行保真检查，需在 WSL 中另备 Rust、Python、NumPy 和 FFmpeg。Windows 和 macOS 尚未验证。
+- 建议 Linux 主机、稳定版 Rust（最低 1.88）、支持 GNU C11 的主机编译器 cc、Python 3.12、NumPy、支持 libmp3lame 的 FFmpeg 和 Node.js 24。Python 依赖可用 `python3 -m pip install numpy==2.3.5` 安装。DevEco 构建进程也需能查到这些主机工具。
+- Rust 测试使用 Unix 文件描述符。在 Windows 上，入口会通过 WSL 运行保真检查，需在 WSL 中另备 Rust、cc、Python、NumPy 和 FFmpeg。Windows 和 macOS 尚未验证。
 - 首次检查会按 Cargo.lock 拉取依赖并下载两份测试素材，保存在 `build/fidelity-inputs/`。每次都核对 SHA-256。离线环境可以预置相同内容的 `piano.ogg` 和 `bass.ogg`。缺失、损坏或无法下载会导致检查失败。构建清理可能移除缓存。
 - 测试素材取自 librosa 的音频库，使用其[公开校验值](https://github.com/librosa/librosa/blob/main/librosa/util/example_data/registry.txt)。钢琴为 Lena Orsa 的 [Pistachio Ice Cream Ragtime](https://librosa.org/data/audio/442789__lena-orsa__happy-music-pistachio-ice-cream-ragtime.txt)。鼓贝斯为 Admiral Bob feat. Snowflake 的 [Choice](https://librosa.org/data/audio/admiralbob77_-_Choice_-_Drum-bass.txt)，由 Brian McFee 截取并处理。两段素材均有非商业许可限制，详见各自署名链接。录音及测试工具均不打入应用。
 - 仅在制备测试输入时，将钢琴片段转为 48 kHz、16 位、302712 帧的立体声 WAV 并生成对应 FLAC，将鼓贝斯转为 44.1 kHz、24 位 FLAC。音乐样本的无损比较从制备好的 WAV 或 FLAC 开始。合成信号另有直接生成的原始 PCM 作为基准。
@@ -63,13 +63,27 @@ cargo test --locked --release --features ohos --lib --manifest-path native/Cargo
 
 同一文件的回调结果与 FFmpeg 参考相比，FLAC 三项指标必须相同。MP3 相关系数绝对差须小于 0.001，频段占比变化与合并变化偏差均须小于 0.01 dB。录音原有的低频强弱或相位抵消不影响通过判定。手机的扬声器处理方式可能与模拟合并不同。
 
+## P2 系统输出接口
+
+`tools/fidelity_p2.py` 在临时目录内编译独立的主机程序。它链接启用 ohos 特性的正式 Rust 静态库，直接编入 `entry/src/main/cpp/audio.c`，从 `module.cpp` 取用快照结构声明。`tools/ohaudio/` 模拟 OHAudio 服务和文件描述符来源。主机使用最小类型声明，设置了 `DEVECO_SDK_HOME` 时还用该 SDK 的原生头文件对照检查 C 接口签名。GitHub 的 Linux 任务无需安装 DevEco。
+
+每个场景在独立进程中调用播放入口，限时 10 秒。检查实际建流尝试顺序、状态快照、回调字节、资源释放和各组用例数量。整数输入为 8191 帧左右声道各异的 WAV，期望值从原样本独立计算，扩展容器只允许低位补零。MP3 使用同一文件的 Rust 解码 F32 作为字节基准，另由原有矩阵对照 FFmpeg。完整通过后生成 `ohaudio.csv`，共 65 行数据。
+
+| 必测场景 | 操作与通过条件 |
+|---|---|
+| P2-01 OHAudio 接口（12 例） | 核对音乐用途、普通时延、RAW、立体声和回调注册。模拟建流失败、参数设置失败、回读失败或不一致、流 ID 不可用、中断暂停与恢复、异步错误。错误的流必须释放。成功播放时覆盖零长度、不足一帧、非整帧请求和短尾块，检查返回的有效字节数和缓冲区边界。 |
+| P2-02 格式协商（46 例） | 44.1、48、96、192 kHz 各 11 例，覆盖 16/24 位、直通能力优先、服务拒绝、能力未知和全部失败。保持源采样率，24 位遇到只支持 16 位的设备须拒绝。另测 44.1 kHz MP3 的 F32 被接受和被拒绝。直通能力查询只表示支持情况。 |
+| P2-03 流音效（7 例） | 核对建流时请求 EFFECT_NONE，按系统回读报告关闭、默认或未知。覆盖设置被拒、设置成功但回读默认、读取失败和未知枚举。模拟播放中切换路由，再重建输出流，检查两条流各自的音效请求和回读。 |
+
+**当前限制**　同一条流切换路由后，模拟服务改为默认音效。应用重新查询 Direct 和 Offload 能力，但仍保留建流时的音效读数，重建后才读到默认值。报告用 `effect_at_open` 和 `route_effect` 分列记录。此用例用于记录现有行为，后续若改为实时刷新应同步更新预期。上述测试无法确认手机的实际音效、混音、扬声器处理或硬件端 Bit-perfect。
+
 ## 通过条件
 
 1. 在当前工作目录的源码上构建 Release 版 Rust 主机测试，启用 ohos 特性和锁定依赖。常规测试包括五种整数容器组合，共穷举 33,751,040 个样本值。16 位分别装入 16、24、32 位容器，24 位分别装入 24、32 位容器。按有符号小端读回，宽容器只允许低位补零。
-2. `capture_fidelity_pcm` 是外部驱动的测试入口，普通 Cargo 测试将其标为 ignored。保真脚本按精确名称显式执行 55 次（原有矩阵 52 次、P1 峰值 3 次），每次使用独立进程。另一个标为 ignored 的长播入口由同一脚本在独立进程执行一次。捕获缺失会导致失败。先保留解码器输出，再用同一个输入走真实 Rust 播放调度、可视化旁路、PCM 队列和写入回调。主机模拟 OHAudio 拉取与设备协商。
+2. `capture_fidelity_pcm` 是外部驱动的测试入口，普通 Cargo 测试将其标为 ignored。保真脚本按精确名称显式执行 56 次（原有矩阵 52 次、P1 峰值 3 次、P2 的 MP3 基准 1 次），每次使用独立进程。另一个标为 ignored 的长播入口由同一脚本在独立进程执行一次。捕获缺失会导致失败。先保留解码器输出，再用同一个输入走真实 Rust 播放调度、可视化旁路、PCM 队列和写入回调。主机模拟 OHAudio 拉取与设备协商。
 3. 48 组无损输出包括 40 组合成信号与 8 组音乐。FLAC 和整数 WAV 覆盖双声道、16/24 位、44.1/48/96/192 kHz。按小端高位对齐至 S32，长度、顺序、每个样本必须与 FFmpeg 参考一致。禁止裁剪、时间对齐或补偿增益。四种采样率下检测 20 至 250 Hz 的 11 个低频点和 1、12 kHz 两个对照点，检查同相与反相。故意注入最低位变化、半幅衰减、交换声道和丢帧，比较器必须全部识别。
 4. 对两段音乐分别编码 128 和 320 kbps MP3。解码器至回调的 F32 位模式必须相同。比较同一 MP3 的 QyPlayer 和 FFmpeg 解码结果，帧数必须一致、样本有限、整体电平绝对偏差小于 0.01 dB、相对残差低于 −75 dB。分左右声道统计 20–80、80–160、160–250 Hz 三段能量，每段绝对偏差小于 0.01 dB。使用一秒 Hann 窗，频段含下限、不含上限，忽略不足一秒的末窗。全曲逐样本比较保留完整末尾。
-5. 完整矩阵通过后，`build/fidelity/` 内生成 `results.csv`、`frequencies.csv`、`mp3-bass.csv`、`p0.csv`。分别核对 52、52、24、3 行数据。P1 还生成 `endurance.csv`（60 轮）、`peaks.csv`（6 个声道结果）和 `stereo-bass.csv`（24 个音乐频段结果）。不同 FFmpeg 版本可能产生不同编码文件哈希，同一次测试使用同一份输入作为参考。
+5. 完整矩阵通过后，`build/fidelity/` 内生成 `results.csv`、`frequencies.csv`、`mp3-bass.csv`、`p0.csv`。分别核对 52、52、24、3 行数据。P1 还生成 `endurance.csv`（60 轮）、`peaks.csv`（6 个声道结果）和 `stereo-bass.csv`（24 个音乐频段结果）。P2 另生成 `ohaudio.csv`（12、46、7 例）。不同 FFmpeg 版本可能产生不同编码文件哈希，同一次测试使用同一份输入作为参考。
 
 ## 缓冲余量
 

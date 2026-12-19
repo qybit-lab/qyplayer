@@ -26,12 +26,12 @@ jobs:
       - name: Install host test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg
+          sudo apt-get install -y --no-install-recommends ffmpeg build-essential
           python -m pip install numpy==2.3.5
           rustup default stable
       - name: Test playback coordinator
         run: node --test tools/playback.test.mjs
-      - name: Run release tests and verify decoder and callback PCM
+      - name: Verify P0, P1, P2, decoder and callback PCM
         run: python tools/fidelity.py
       - uses: actions/upload-artifact@v4
         with:

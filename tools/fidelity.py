@@ -20,6 +20,7 @@ if __name__ == "__main__" and os.name == "nt":
 import numpy as np
 
 import fidelity_p1 as p1
+import fidelity_p2 as p2
 
 ROOT = Path(__file__).resolve().parents[1]
 REPORT = ROOT / "build/fidelity"
@@ -260,11 +261,13 @@ def verify_case(binary, work, case, tones, bands, music):
 def main():
     REPORT.mkdir(parents=True, exist_ok=True)
     files = ("results.csv", "frequencies.csv", "mp3-bass.csv", "p0.csv",
-             "endurance.csv", "peaks.csv", "stereo-bass.csv")
+             "endurance.csv", "peaks.csv", "stereo-bass.csv", "ohaudio.csv")
     for name in files:
         (REPORT / name).unlink(missing_ok=True)
     recordings()
     binary = native_tests()
+    contracts = p2.run(binary, ffmpeg, capture)
+    require(len(contracts) == 65, "incomplete P2 OHAudio report")
     results, tones, bands, music = [], [], [], []
     with tempfile.TemporaryDirectory(prefix="qy-fidelity-") as directory:
         work = Path(directory)
@@ -277,14 +280,14 @@ def main():
     counts = (len(results), len(tones), len(bands))
     require(counts == (52, 52, 24), f"incomplete test matrix: {counts}")
     p0 = [dict(test=name, status="passed") for name in P0]
-    reports = (results, tones, bands, p0, endurance, peaks, music)
-    require(tuple(map(len, reports[-3:])) == (60, 6, 24), "incomplete P1 reports")
+    require((len(endurance), len(peaks), len(music)) == (60, 6, 24), "incomplete P1 reports")
+    reports = (results, tones, bands, p0, endurance, peaks, music, contracts)
     for name, rows in zip(files, reports, strict=True):
         with (REPORT / name).open("w", newline="", encoding="utf-8") as f:
             writer = csv.DictWriter(f, fieldnames=list(rows[0]))
             writer.writeheader()
             writer.writerows(rows)
-    print(f"Passed 3 P0, 3 P1, 48 lossless, 4 MP3, 52 tone and 24 MP3 band checks. Reports: {REPORT}")
+    print(f"Passed 3 P0, 3 P1, 3 P2, 48 lossless, 4 MP3, 52 tone and 24 MP3 band checks. Reports: {REPORT}")
 
 
 if __name__ == "__main__":
